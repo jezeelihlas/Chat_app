@@ -1,0 +1,20 @@
+# Maven build output and local dependency caches
+target/
+tmp/
+
+# Local TLS development material (never commit private keys or passwords)
+*.p12
+*.pfx
+*.jks
+*.key
+*.pem
+server.p12
+client-truststore.p12
+lanlink.crt
+
+# IDE and operating-system files
+.vscode/
+.idea/
+*.iml
+Thumbs.db
+desktop.ini
