@@ -21,7 +21,10 @@ final class NioPeer {
     final ByteBuffer input = ByteBuffer.allocate(Protocol.MAX_FRAME + 4);
 
     /** Frames waiting to be written. After a partial write the unfinished buffer stays at the head. */
-    final Queue<ByteBuffer> output = new ArrayDeque<>();
+    final Queue<Outgoing> output = new ArrayDeque<>();
+
+    /** One queued frame; {@code delivery} is set for recipient copies of a chat message (M1 receipts). */
+    record Outgoing(ByteBuffer buffer, Delivery delivery) { }
 
     final Set<String> typingTargets = new HashSet<>();
     long lastTypingAt;

@@ -2,7 +2,11 @@ package com.lanlink.client;
 
 import com.lanlink.chat.ChatHistory;
 import com.lanlink.chat.ChatMessage;
+import com.lanlink.protocol.Frames;
 import com.lanlink.protocol.Protocol;
+import com.lanlink.tcp.ConnectionErrors;
+import com.lanlink.tcp.FrameReader;
+import com.lanlink.tcp.ReceiptBook;
 import javax.net.ssl.*;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -27,6 +31,13 @@ public final class ChatClient {
     private Color BG, SIDEBAR, SURFACE, SURFACE_2, ACCENT, ACCENT_DARK, FG, MUTED, BRAND_BG, BRAND_MUTED, FOOTER_BG, OWN_META, INCOMING_NAME;
     private enum ThemeMode { DARK, LIGHT }
     private final ChatHistory history = new ChatHistory();
+    /** M1: if nothing arrives for this long the client probes with TCP_PING; a second silent period ends the connection. */
+    private static final int READ_TIMEOUT_MILLIS = Integer.getInteger("synq.readTimeoutMs", 10_000);
+    private static final int CONNECT_TIMEOUT_MILLIS = 5000;
+    private final ReceiptBook receipts = new ReceiptBook();
+    private final Set<String> readReceiptsSent = new HashSet<>();
+    private volatile String connectedHost = "";
+    private volatile int connectedPort;
     private final Map<String, JCheckBox> recipientChecks = new LinkedHashMap<>();
     private final Map<String, String> knownUsers = new LinkedHashMap<>();
     private final Set<String> chosenRecipientIds = new LinkedHashSet<>();
@@ -90,6 +101,8 @@ public final class ChatClient {
     private void showConnect() {
         frame = new JFrame("SYNQ | Local Chat"); frame.setIconImage(SynqLogo.iconImage(64)); frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() { @Override public void windowClosing(WindowEvent e) { disconnect(); frame.dispose(); } });
+        // M1: a message counts as read only when its conversation is on screen in the focused window.
+        frame.addWindowFocusListener(new WindowAdapter() { @Override public void windowGainedFocus(WindowEvent e) { acknowledgeVisibleMessages(); } });
         frame.setMinimumSize(new Dimension(760, 560)); frame.setSize(900, 620); frame.setLocationRelativeTo(null);
         JPanel shell = new JPanel(new GridLayout(1, 2)); shell.setBackground(BG);
         JPanel brand = new JPanel(); brand.setBackground(BRAND_BG); brand.setBorder(new EmptyBorder(48, 42, 42, 38)); brand.setLayout(new BoxLayout(brand, BoxLayout.Y_AXIS));
@@ -134,13 +147,14 @@ public final class ChatClient {
                     KeyStore keys = KeyStore.getInstance("PKCS12"); try (InputStream stream = new FileInputStream(store)) { keys.load(stream, password.toCharArray()); }
                     TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()); trust.init(keys);
                     SSLContext context = SSLContext.getInstance("TLS"); context.init(null, trust.getTrustManagers(), null);
-                    Socket transport = new Socket(); transport.connect(new InetSocketAddress(resolved, tcpPort), 5000);
+                    Socket transport = new Socket(); transport.connect(new InetSocketAddress(resolved, tcpPort), CONNECT_TIMEOUT_MILLIS);
                     SSLSocket ssl = (SSLSocket) context.getSocketFactory().createSocket(transport, address, tcpPort, true);
                     SSLParameters parameters = ssl.getSSLParameters(); parameters.setEndpointIdentificationAlgorithm("HTTPS");
                     parameters.setProtocols(Arrays.stream(ssl.getSupportedProtocols()).filter(p -> p.equals("TLSv1.3") || p.equals("TLSv1.2")).toArray(String[]::new)); ssl.setSSLParameters(parameters); ssl.startHandshake();
                     tlsVersion = ssl.getSession().getProtocol(); tlsCipher = ssl.getSession().getCipherSuite(); connectedSocket = ssl;
-                } else { Socket tcp = new Socket(); tcp.connect(new InetSocketAddress(resolved, tcpPort), 5000); connectedSocket = tcp; }
+                } else { Socket tcp = new Socket(); tcp.connect(new InetSocketAddress(resolved, tcpPort), CONNECT_TIMEOUT_MILLIS); connectedSocket = tcp; }
                 connectedSocket.setTcpNoDelay(true); connectedSocket.setKeepAlive(true);
+                connectedSocket.setSoTimeout(READ_TIMEOUT_MILLIS); // M1: blocking reads give up after this long (SocketTimeoutException)
                 DataInputStream serverInput = new DataInputStream(connectedSocket.getInputStream());
                 OutputStream stream = connectedSocket.getOutputStream(); stream.write(Protocol.frame("JOIN\t" + Protocol.enc(name))); stream.flush();
                 String[] identity = Protocol.fields(Protocol.read(serverInput));
@@ -151,11 +165,12 @@ public final class ChatClient {
                 try {
                     ConnectionResult result = get(); socket = result.socket(); serverAddress = result.address();
                     in = result.input(); out = socket.getOutputStream(); currentUser = name; selfId = result.sessionId(); negotiatedTlsVersion = result.tlsVersion(); negotiatedTlsCipher = result.tlsCipher();
+                    connectedHost = address; connectedPort = tcpPort;
                     if (!negotiatedTlsVersion.isEmpty()) System.out.println("TLS client negotiated protocol=" + negotiatedTlsVersion + " cipher=" + negotiatedTlsCipher);
                     writer = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "synq-writer"); t.setDaemon(true); return t; });
                     connected = true; showChat(mode.equalsIgnoreCase("tls"));
                     Thread reader = new Thread(ChatClient.this::readLoop, "synq-reader"); reader.setDaemon(true); reader.start(); startHeartbeat(tcpPort);
-                } catch (Exception ex) { connectFailed(ex.getCause() == null ? ex.getMessage() : ex.getCause().getMessage()); }
+                } catch (Exception ex) { System.err.println("Connect failed: " + ex); connectFailed(ConnectionErrors.describe(ex, address, tcpPort)); }
             }
         }.execute();
     }
@@ -355,9 +370,24 @@ public final class ChatClient {
     }
 
     private void readLoop() {
+        FrameReader reader = new FrameReader(in); // keeps partial frames across read timeouts
+        boolean probeOutstanding = false;
+        long probeNumber = 0;
         try {
             while (connected) {
-                String[] fields = Protocol.fields(Protocol.read(in));
+                String frame;
+                try {
+                    frame = reader.read();
+                } catch (SocketTimeoutException quiet) {
+                    // M1: no bytes for READ_TIMEOUT_MILLIS. Probe once; if the next period is silent too, the server is gone.
+                    if (probeOutstanding) throw new SocketTimeoutException("Read timed out: no answer to " + Frames.TCP_PING + " within " + (READ_TIMEOUT_MILLIS / 1000) + " s");
+                    probeOutstanding = true;
+                    System.out.println("TCP read timeout after " + READ_TIMEOUT_MILLIS + " ms: sending " + Frames.TCP_PING);
+                    sendAsync(Frames.TCP_PING + "\t" + (++probeNumber));
+                    continue;
+                }
+                probeOutstanding = false; // any frame proves the connection is alive
+                String[] fields = Protocol.fields(frame);
                 SwingUtilities.invokeLater(() -> {
                     switch (fields[0]) {
                         case "IDENTITY" -> selfId = fields[1];
@@ -372,19 +402,37 @@ public final class ChatClient {
                             }
                         }
                         case "TYPING_STOP" -> { typingUsers.remove(fields[1]); refreshTypingLabel(); }
-                        case "MESSAGE_ACCEPTED" -> addNotice("Server accepted the message for " + fields[2] + " recipient(s).");
+                        case "MESSAGE_ACCEPTED" -> { } // superseded by the ✓ / ✓✓ receipt marks
+                        case Frames.DELIVERED -> { receipts.delivered(fields[1], Integer.parseInt(fields[2])); renderHistory(true); }
+                        case Frames.READ -> { if (fields.length > 2) { receipts.read(fields[1], fields[2]); renderHistory(true); } }
+                        case Frames.TCP_PONG -> System.out.println("TCP_PONG received: connection is alive");
                         case "HEARTBEAT_ACK" -> { }
                         case "ERROR" -> addNotice("Error: " + Protocol.dec(fields[1]));
                     }
                 });
             }
         } catch (Exception ex) {
+            String reason = ConnectionErrors.describe(ex, connectedHost, connectedPort);
+            System.err.println("Connection ended: " + ex + " -> " + reason);
             SwingUtilities.invokeLater(() -> {
                 if (messages != null && connected) {
                     disconnect();
-                    if (frame != null && frame.isDisplayable()) { frame.dispose(); showConnect(); status.setText("  ●  Connection lost. Check the network, then connect again."); status.setForeground(new Color(0xE6B85C)); }
+                    if (frame != null && frame.isDisplayable()) {
+                        frame.dispose(); showConnect(); status.setText("  ●  Connection lost. Connect again when the server is back."); status.setForeground(new Color(0xE6B85C));
+                        JOptionPane.showMessageDialog(frame, reason, "Connection lost", JOptionPane.WARNING_MESSAGE);
+                    }
                 }
             });
+        }
+    }
+
+    /** M1: tells the server which received messages are now on screen (READ receipt), once per message. */
+    private void acknowledgeVisibleMessages() {
+        if (!connected || frame == null || !frame.isActive() || everyone == null || selfId.isEmpty()) return;
+        for (ChatMessage message : history.forSelection(selfId, selectedRecipientIds(), everyone.isSelected())) {
+            if (message.direction() == ChatMessage.Direction.RECEIVED && readReceiptsSent.add(message.messageId())) {
+                sendAsync(Frames.READ + "\t" + message.messageId());
+            }
         }
     }
 
@@ -404,6 +452,7 @@ public final class ChatClient {
         else for (ChatMessage message : visible) addMessageBubble(message);
         messages.revalidate(); messages.repaint();
         if (!scrollIfAtBottom || atBottom) scrollToBottom();
+        acknowledgeVisibleMessages();
     }
 
     private JPanel buildEmptyState() {
@@ -428,9 +477,24 @@ public final class ChatClient {
         if (!audience.isEmpty()) { JLabel to = new JLabel(audience); to.setForeground(OWN_META); to.setFont(new Font("SansSerif", Font.PLAIN, 9)); bubble.add(Box.createVerticalStrut(2)); bubble.add(to); }
         JTextArea body = new JTextArea(message.text()); body.setEditable(false); body.setLineWrap(true); body.setWrapStyleWord(true); body.setOpaque(false); body.setForeground(own ? Color.WHITE : FG); body.setFont(new Font("SansSerif", Font.PLAIN, 13)); body.setColumns(38); body.setBorder(null);
         JLabel stamp = new JLabel(new SimpleDateFormat("HH:mm").format(new Date(message.timestamp()))); stamp.setForeground(OWN_META); stamp.setFont(new Font("SansSerif", Font.PLAIN, 9)); stamp.setAlignmentX(Component.RIGHT_ALIGNMENT);
-        bubble.add(Box.createVerticalStrut(4)); bubble.add(body); bubble.add(Box.createVerticalStrut(3)); bubble.add(stamp);
+        bubble.add(Box.createVerticalStrut(4)); bubble.add(body); bubble.add(Box.createVerticalStrut(3));
+        if (own) bubble.add(receiptRow(message, stamp)); else bubble.add(stamp);
         Dimension pref = bubble.getPreferredSize(); bubble.setMaximumSize(new Dimension(Math.min(500, Math.max(210, pref.width)), pref.height));
         JPanel row = new JPanel(new FlowLayout(own ? FlowLayout.RIGHT : FlowLayout.LEFT, 0, 4)); row.setBackground(BG); row.add(bubble); row.setAlignmentX(Component.LEFT_ALIGNMENT); messages.add(row); messages.add(Box.createVerticalStrut(3));
+    }
+
+    /** M1: time stamp followed by • (sent), ✓ (delivered) or ✓✓ (read by every recipient). */
+    private JPanel receiptRow(ChatMessage message, JLabel stamp) {
+        ReceiptBook.Status state = receipts.status(message.messageId());
+        Font symbols = new Font("Segoe UI Symbol", Font.BOLD, 11);
+        String text = ReceiptBook.mark(state);
+        if (symbols.canDisplayUpTo(text) != -1) { symbols = new Font("Dialog", Font.BOLD, 11); if (symbols.canDisplayUpTo(text) != -1) text = state == ReceiptBook.Status.READ ? "vv" : state == ReceiptBook.Status.DELIVERED ? "v" : "."; }
+        JLabel mark = new JLabel(text); mark.setFont(symbols);
+        mark.setForeground(state == ReceiptBook.Status.READ ? new Color(0x4FC3F7) : OWN_META);
+        JPanel row = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0)); row.setOpaque(false); row.setAlignmentX(Component.RIGHT_ALIGNMENT);
+        row.setToolTipText(receipts.describe(message.messageId())); mark.setToolTipText(row.getToolTipText());
+        row.add(stamp); row.add(mark); row.setMaximumSize(new Dimension(Integer.MAX_VALUE, row.getPreferredSize().height));
+        return row;
     }
 
     private String describeAudience(ChatMessage message) {
@@ -624,6 +688,7 @@ public final class ChatClient {
     private void disconnect() {
         connected = false; localTyping = false;
         if (typingIdleTimer != null) typingIdleTimer.stop(); if (typingExpiryTimer != null) typingExpiryTimer.stop(); typingUsers.clear(); history.clear();
+        receipts.clear(); readReceiptsSent.clear();
         if (writer != null) writer.shutdownNow();
         pendingUdpPings.clear(); try { if (heartbeat != null) heartbeat.close(); if (socket != null) socket.close(); } catch (IOException ignored) { }
         heartbeat = null; socket = null; in = null; out = null;

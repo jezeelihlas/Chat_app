@@ -1,7 +1,9 @@
 package com.lanlink.nio;
 
+import com.lanlink.protocol.Frames;
 import com.lanlink.protocol.Protocol;
 import com.lanlink.server.ChatServer;
+import com.lanlink.tcp.ReceiptTracker;
 import com.lanlink.server.Log;
 import com.lanlink.server.Sessions;
 import com.lanlink.udp.UdpHeartbeatServer;
@@ -47,6 +49,7 @@ public final class NioChatServer {
     private final String bindHost;
     private final int port;
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
+    private final ReceiptTracker receipts = new ReceiptTracker();
     /** Joined sessions by id, in join order. Selector thread only. */
     private final Map<String, NioPeer> joined = new LinkedHashMap<>();
     private volatile Selector selector;
@@ -179,10 +182,11 @@ public final class NioChatServer {
     private void write(SelectionKey key) throws IOException {
         NioPeer peer = (NioPeer) key.attachment();
         while (!peer.output.isEmpty()) {
-            ByteBuffer buffer = peer.output.peek();
-            peer.channel.write(buffer); // may accept only part of the buffer
-            if (buffer.hasRemaining()) return; // socket send buffer is full: keep OP_WRITE, finish later
+            NioPeer.Outgoing next = peer.output.peek();
+            peer.channel.write(next.buffer()); // may accept only part of the buffer
+            if (next.buffer().hasRemaining()) return; // socket send buffer is full: keep OP_WRITE, finish later
             peer.output.poll();
+            if (next.delivery() != null) settle(next.delivery(), true); // this recipient's copy is fully written
         }
         key.interestOps(key.interestOps() & ~SelectionKey.OP_WRITE); // queue empty: stop waiting for write readiness
         if (peer.closeAfterFlush) drop(peer);
@@ -195,9 +199,25 @@ public final class NioChatServer {
             case "CHAT" -> { if (peer.name != null) route(peer, fields); }
             case "TYPING_START" -> { if (peer.name != null) updateTyping(peer, fields); }
             case "TYPING_STOP" -> stopTyping(peer);
+            case Frames.READ -> { if (peer.name != null && fields.length == 2) forwardRead(peer, fields[1]); }
+            case Frames.TCP_PING -> send(peer, Frames.TCP_PONG + "\t" + (fields.length > 1 ? fields[1] : ""));
             case "LEAVE" -> drop(peer);
             default -> { }
         }
+    }
+
+    /** M1: a recipient displayed a message; tell its sender (only real recipients, once each). */
+    private void forwardRead(NioPeer reader, String messageId) {
+        receipts.markRead(messageId, reader.id).ifPresent(senderId ->
+                sendTo(senderId, Frames.READ + "\t" + messageId + "\t" + reader.id));
+    }
+
+    /** One recipient copy finished (written=true) or was abandoned; DELIVERED goes out when none are pending. */
+    private void settle(Delivery delivery, boolean written) {
+        if (written) delivery.written++;
+        if (--delivery.pending > 0) return;
+        send(delivery.sender, Frames.DELIVERED + "\t" + delivery.messageId + "\t" + delivery.written);
+        Log.event("receipt", "DELIVERED id=" + delivery.messageId + " written=" + delivery.written + " to sender=" + delivery.sender.id);
     }
 
     private void join(NioPeer peer, String[] fields) {
@@ -242,14 +262,15 @@ public final class NioChatServer {
         if (all) event.append("\t*");
         else for (String id : targets) event.append('\t').append(id);
         String frame = event.toString();
-        int delivered = 0;
-        for (NioPeer peer : joined.values()) {
-            if (peer == sender || all || targets.contains(peer.id)) {
-                send(peer, frame);
-                if (peer != sender) delivered++;
-            }
-        }
+        List<NioPeer> recipients = new ArrayList<>();
+        for (NioPeer peer : joined.values()) if (peer != sender && (all || targets.contains(peer.id))) recipients.add(peer);
+        int delivered = recipients.size();
+        receipts.track(messageId, sender.id, recipients.stream().map(peer -> peer.id).toList());
+        Delivery delivery = new Delivery(messageId, sender, delivered);
+        send(sender, frame); // the sender's own copy carries the server-issued id and timestamp
+        for (NioPeer peer : recipients) send(peer, frame, delivery);
         send(sender, "MESSAGE_ACCEPTED\t" + messageId + "\t" + delivered);
+        if (delivered == 0) send(sender, Frames.DELIVERED + "\t" + messageId + "\t0"); // nobody else online: report at once
         Log.event("chat", "NIO CHAT routed id=" + messageId + " sender=" + sender.id + " recipients=" + delivered + " broadcast=" + all);
     }
 
@@ -324,13 +345,20 @@ public final class NioChatServer {
 
     /** Queues a frame and asks the selector for write readiness. Selector thread only. */
     void send(NioPeer peer, String frame) {
-        if (peer.closed) return;
-        SelectionKey key = peer.channel.keyFor(selector);
-        if (key == null || !key.isValid()) return;
+        send(peer, frame, null);
+    }
+
+    private void send(NioPeer peer, String frame, Delivery delivery) {
+        SelectionKey key = peer.closed ? null : peer.channel.keyFor(selector);
+        if (key == null || !key.isValid()) {
+            if (delivery != null) settle(delivery, false);
+            return;
+        }
         try {
-            peer.output.add(ByteBuffer.wrap(Protocol.frame(frame)));
+            peer.output.add(new NioPeer.Outgoing(ByteBuffer.wrap(Protocol.frame(frame)), delivery));
         } catch (IOException tooLarge) {
             Log.warn("NIO frame not sent: " + tooLarge.getMessage());
+            if (delivery != null) settle(delivery, false);
             return;
         }
         key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);
@@ -341,6 +369,10 @@ public final class NioChatServer {
         peer.closed = true;
         stopTyping(peer);
         try { peer.channel.close(); } catch (IOException ignored) { } // also cancels the selection key
+        List<Delivery> abandoned = new ArrayList<>();
+        for (NioPeer.Outgoing unsent : peer.output) if (unsent.delivery() != null) abandoned.add(unsent.delivery());
+        peer.output.clear();
+        for (Delivery delivery : abandoned) settle(delivery, false); // copies that never reached this peer
         openConnections--;
         boolean wasJoined = joined.remove(peer.id) != null;
         joinedClients = joined.size();
