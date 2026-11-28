@@ -18,3 +18,8 @@ lanlink.crt
 *.iml
 Thumbs.db
 desktop.ini
+
+# SYNQ runtime data (salted password hashes, received files)
+synq-users.db
+synq-downloads/
+demo-files/
