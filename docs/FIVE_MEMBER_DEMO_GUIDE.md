@@ -1,15 +1,18 @@
 # SYNQ five-member network programming demo
 
-**Module:** IN23-S5-IN3111 — Network Programming
-**Group:** 38
+**Module:** IN23-S5-IN3111 — Network Programming  
+**Group:** 38  
+**Members:** 234099V, 234092T, 234145K, 234014J, 234041M
 
 | Member | Index | Name | Concept | Package |
 | --- | --- | --- | --- | --- |
-| M1 | 234099V | `<M1 NAME>` | TCP reliability | `com.lanlink.tcp` |
-| M2 | 234092T | `<M2 NAME>` | UDP and multicast | `com.lanlink.udp` |
-| M3 | 234145K | `<M3 NAME>` | Multithreading and synchronization | `com.lanlink.transfer` |
-| M4 | 234014J | `<M4 NAME>` | Java NIO | `com.lanlink.nio` |
-| M5 | 234041M | `<M5 NAME>` | TLS security | `com.lanlink.security` |
+| M1 | `<M1 INDEX>` | `<M1 NAME>` | TCP reliability | `com.lanlink.tcp` |
+| M2 | `<M2 INDEX>` | `<M2 NAME>` | UDP and multicast | `com.lanlink.udp` |
+| M3 | `<M3 INDEX>` | `<M3 NAME>` | Multithreading and synchronization | `com.lanlink.transfer` |
+| M4 | `<M4 INDEX>` | `<M4 NAME>` | Java NIO | `com.lanlink.nio` |
+| M5 | `<M5 INDEX>` | `<M5 NAME>` | TLS security | `com.lanlink.security` |
+
+The group has not yet decided who takes which part. Fill in `<M1 NAME>`/`<M1 INDEX>` … `<M5 NAME>`/`<M5 INDEX>` once it has.
 
 The presentation is 10 minutes, about 2 minutes per member. Each member names the concept, points to their package, and runs the numbered steps below. Only describe what is listed here (see "Honest feature boundary" at the end).
 
@@ -49,7 +52,7 @@ All commands are PowerShell, run from the project folder.
 
 ---
 
-## M1 — TCP reliability (`<M1 NAME>`, 234099V)
+## M1 — TCP reliability (`<M1 NAME>`, `<M1 INDEX>`)
 
 **Say:** TCP gives a reliable, ordered byte stream. On top of it SYNQ adds length-prefixed frames, server-issued message ids, delivery and read receipts, and timeouts with clear errors.
 
@@ -64,7 +67,7 @@ All commands are PowerShell, run from the project folder.
 
 ---
 
-## M2 — UDP and multicast (`<M2 NAME>`, 234092T)
+## M2 — UDP and multicast (`<M2 NAME>`, `<M2 INDEX>`)
 
 **Say:** UDP carries small, independent datagrams with no delivery or ordering guarantee. SYNQ uses it where a lost packet does not matter: heartbeats, RTT pings, and a multicast group for discovery and announcements.
 
@@ -85,7 +88,7 @@ All commands are PowerShell, run from the project folder.
 
 ---
 
-## M3 — Multithreading and synchronization (`<M3 NAME>`, 234145K)
+## M3 — Multithreading and synchronization (`<M3 NAME>`, `<M3 INDEX>`)
 
 **Say:** the file service runs every transfer as a `Callable<TransferResult>` on a fixed pool of 4 threads. The client uses its own `ExecutorService` and `Future`s, so the UI never waits. A `synchronized` registry is shared by all workers.
 
@@ -105,7 +108,7 @@ All commands are PowerShell, run from the project folder.
 
 ---
 
-## M4 — Java NIO (`<M4 NAME>`, 234014J)
+## M4 — Java NIO (`<M4 NAME>`, `<M4 INDEX>`)
 
 **Say:** the default chat server is one thread with a `Selector` watching every non-blocking `SocketChannel`. It never blocks, and it never needs one thread per client.
 
@@ -130,7 +133,7 @@ All commands are PowerShell, run from the project folder.
 
 ---
 
-## M5 — TLS security (`<M5 NAME>`, 234041M)
+## M5 — TLS security (`<M5 NAME>`, `<M5 INDEX>`)
 
 **Say:** passwords only travel inside TLS on 5443 and are stored as salted hashes. The server issues a short-lived token instead, and replayed logins are refused.
 

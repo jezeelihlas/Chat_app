@@ -53,7 +53,7 @@
   <table class="meta">
     <tr><td>MODULE</td><td>IN23-S5-IN3111 - Network Programming</td></tr>
     <tr><td>GROUP</td><td>38</td></tr>
-    <tr><td>TEAM</td><td>&lt;M1 NAME&gt; (234099V), &lt;M2 NAME&gt; (234092T), &lt;M3 NAME&gt; (234145K), &lt;M4 NAME&gt; (234014J), &lt;M5 NAME&gt; (234041M)</td></tr>
+    <tr><td>TEAM</td><td>&lt;M1 NAME&gt; (&lt;M1 INDEX&gt;), &lt;M2 NAME&gt; (&lt;M2 INDEX&gt;), &lt;M3 NAME&gt; (&lt;M3 INDEX&gt;), &lt;M4 NAME&gt; (&lt;M4 INDEX&gt;), &lt;M5 NAME&gt; (&lt;M5 INDEX&gt;)</td></tr>
     <tr><td>APPLICATION</td><td>Java Swing client-server LAN messenger with an integrated NIO, UDP, multicast, file and TLS stack</td></tr>
   </table>
   <div class="tagline">A practical study of TCP reliability, UDP and multicast, multithreading and synchronization, Java NIO, and TLS security in one local-network messaging system.</div>
@@ -118,11 +118,11 @@
   <h2 style="margin-top:14pt">4. Member Responsibilities</h2>
   <table>
     <tr><th style="width:17%">Member</th><th style="width:15%">Concept</th><th style="width:36%">Packages / classes</th><th>Java APIs used</th></tr>
-    <tr><td>M1 &lt;M1 NAME&gt;<br>234099V</td><td>TCP reliability</td><td><code>com.lanlink.tcp</code>: ReceiptTracker, ReceiptBook, FrameReader, ConnectionErrors; delivery tracking in NioChatServer</td><td>Socket, ServerSocket, setSoTimeout, SocketTimeoutException, ConnectException, UnknownHostException</td></tr>
-    <tr><td>M2 &lt;M2 NAME&gt;<br>234092T</td><td>UDP and multicast</td><td><code>com.lanlink.udp</code>: UdpHeartbeatServer, HeartbeatMonitor, MulticastAnnouncer, DiscoveryListener, Announcement, LanNotice</td><td>DatagramSocket, DatagramPacket, MulticastSocket, joinGroup, NetworkInterface, InetAddress</td></tr>
-    <tr><td>M3 &lt;M3 NAME&gt;<br>234145K</td><td>Multithreading and synchronization</td><td><code>com.lanlink.transfer</code>: FileTransferServer, FileTransferClient, TransferRegistry, TransferResult, Checksums, TransferWindow</td><td>ExecutorService, Callable, Future, ExecutorCompletionService, synchronized, MessageDigest</td></tr>
-    <tr><td>M4 &lt;M4 NAME&gt;<br>234014J</td><td>Java NIO</td><td><code>com.lanlink.nio</code>: NioChatServer, NioPeer, FrameDecoder, Delivery, LoadBot, ServerMonitor</td><td>Selector, SelectionKey, ServerSocketChannel, SocketChannel, ByteBuffer</td></tr>
-    <tr><td>M5 &lt;M5 NAME&gt;<br>234041M</td><td>TLS security</td><td><code>com.lanlink.security</code>: AuthServer, AuthClient, TlsContexts, PasswordHasher, UserStore, TokenStore, ReplayGuard</td><td>SSLServerSocket, SSLSocket, SSLContext, KeyStore, KeyManagerFactory, TrustManagerFactory, MessageDigest, SecureRandom</td></tr>
+    <tr><td>M1 &lt;M1 NAME&gt;<br>&lt;M1 INDEX&gt;</td><td>TCP reliability</td><td><code>com.lanlink.tcp</code>: ReceiptTracker, ReceiptBook, FrameReader, ConnectionErrors; delivery tracking in NioChatServer</td><td>Socket, ServerSocket, setSoTimeout, SocketTimeoutException, ConnectException, UnknownHostException</td></tr>
+    <tr><td>M2 &lt;M2 NAME&gt;<br>&lt;M2 INDEX&gt;</td><td>UDP and multicast</td><td><code>com.lanlink.udp</code>: UdpHeartbeatServer, HeartbeatMonitor, MulticastAnnouncer, DiscoveryListener, Announcement, LanNotice</td><td>DatagramSocket, DatagramPacket, MulticastSocket, joinGroup, NetworkInterface, InetAddress</td></tr>
+    <tr><td>M3 &lt;M3 NAME&gt;<br>&lt;M3 INDEX&gt;</td><td>Multithreading and synchronization</td><td><code>com.lanlink.transfer</code>: FileTransferServer, FileTransferClient, TransferRegistry, TransferResult, Checksums, TransferWindow</td><td>ExecutorService, Callable, Future, ExecutorCompletionService, synchronized, MessageDigest</td></tr>
+    <tr><td>M4 &lt;M4 NAME&gt;<br>&lt;M4 INDEX&gt;</td><td>Java NIO</td><td><code>com.lanlink.nio</code>: NioChatServer, NioPeer, FrameDecoder, Delivery, LoadBot, ServerMonitor</td><td>Selector, SelectionKey, ServerSocketChannel, SocketChannel, ByteBuffer</td></tr>
+    <tr><td>M5 &lt;M5 NAME&gt;<br>&lt;M5 INDEX&gt;</td><td>TLS security</td><td><code>com.lanlink.security</code>: AuthServer, AuthClient, TlsContexts, PasswordHasher, UserStore, TokenStore, ReplayGuard</td><td>SSLServerSocket, SSLSocket, SSLContext, KeyStore, KeyManagerFactory, TrustManagerFactory, MessageDigest, SecureRandom</td></tr>
   </table>
   <p class="note">Shared integration: SynqServer, Sessions, Frames, and the Swing ChatClient. Beyond the lecture slides: MulticastSocket, salted hashing, session tokens, nonce/timestamp replay protection, ExecutorCompletionService.</p>
   </div>
