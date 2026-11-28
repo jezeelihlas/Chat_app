@@ -1,10 +1,15 @@
 package com.lanlink.tcp;
 
-/** Session tokens for tests. Phase 1–2 servers do not check tokens yet, so none is sent. */
+import com.lanlink.security.Role;
+import com.lanlink.security.TokenStore;
+
+import java.net.InetAddress;
+
+/** Session tokens for tests, issued straight into the shared store the NIO server checks. */
 final class TestTokens {
     private TestTokens() { }
 
     static String issue(String username) {
-        return null;
+        return TokenStore.shared().issue(username, Role.USER, InetAddress.getLoopbackAddress()).token();
     }
 }

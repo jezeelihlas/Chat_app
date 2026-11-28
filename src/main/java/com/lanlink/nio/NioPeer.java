@@ -1,6 +1,7 @@
 package com.lanlink.nio;
 
 import com.lanlink.protocol.Protocol;
+import com.lanlink.security.Role;
 
 import java.net.InetAddress;
 import java.nio.ByteBuffer;
@@ -33,6 +34,9 @@ final class NioPeer {
     /** Set when an error frame must reach the client before the server closes the connection. */
     boolean closeAfterFlush;
     String name;
+    /** Authenticated account behind the session token (M5). */
+    String username;
+    Role role = Role.USER;
 
     NioPeer(SocketChannel channel, InetAddress address) {
         this.channel = channel;

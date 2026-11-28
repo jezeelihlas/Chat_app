@@ -4,6 +4,10 @@ import com.lanlink.chat.ChatHistory;
 import com.lanlink.chat.ChatMessage;
 import com.lanlink.protocol.Frames;
 import com.lanlink.protocol.Protocol;
+import com.lanlink.security.AuthClient;
+import com.lanlink.security.Role;
+import com.lanlink.security.TlsContexts;
+import com.lanlink.security.UserStore;
 import com.lanlink.tcp.ConnectionErrors;
 import com.lanlink.tcp.FrameReader;
 import com.lanlink.tcp.ReceiptBook;
@@ -17,11 +21,11 @@ import java.awt.event.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyStore;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.prefs.Preferences;
 
@@ -38,6 +42,12 @@ public final class ChatClient {
     private final Set<String> readReceiptsSent = new HashSet<>();
     private volatile String connectedHost = "";
     private volatile int connectedPort;
+    /** M5: TLS login service port (manual default; multicast discovery can override it). */
+    private int authPort = Integer.getInteger("synq.auth.port", 5443);
+    private JPasswordField passwordField;
+    private JButton registerButton;
+    private volatile String sessionToken;
+    private volatile Role sessionRole = Role.USER;
     private final Map<String, JCheckBox> recipientChecks = new LinkedHashMap<>();
     private final Map<String, String> knownUsers = new LinkedHashMap<>();
     private final Set<String> chosenRecipientIds = new LinkedHashSet<>();
@@ -103,7 +113,8 @@ public final class ChatClient {
         frame.addWindowListener(new WindowAdapter() { @Override public void windowClosing(WindowEvent e) { disconnect(); frame.dispose(); } });
         // M1: a message counts as read only when its conversation is on screen in the focused window.
         frame.addWindowFocusListener(new WindowAdapter() { @Override public void windowGainedFocus(WindowEvent e) { acknowledgeVisibleMessages(); } });
-        frame.setMinimumSize(new Dimension(760, 560)); frame.setSize(900, 620); frame.setLocationRelativeTo(null);
+        boolean secure = clientMode().equals("secure");
+        frame.setMinimumSize(new Dimension(760, secure ? 640 : 560)); frame.setSize(900, secure ? 700 : 620); frame.setLocationRelativeTo(null);
         JPanel shell = new JPanel(new GridLayout(1, 2)); shell.setBackground(BG);
         JPanel brand = new JPanel(); brand.setBackground(BRAND_BG); brand.setBorder(new EmptyBorder(48, 42, 42, 38)); brand.setLayout(new BoxLayout(brand, BoxLayout.Y_AXIS));
         JLabel logoArtwork = new JLabel(SynqLogo.fullLogoIcon(220)); logoArtwork.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -111,66 +122,103 @@ public final class ChatClient {
         JLabel pitch = new JLabel("Private chat on your local network."); pitch.setForeground(MUTED); pitch.setFont(new Font("SansSerif", Font.PLAIN, 15)); brand.add(pitch); brand.add(Box.createVerticalGlue());
         JLabel note = new JLabel("PRIVATE BY DESIGN  /  NO INTERNET REQUIRED"); note.setForeground(BRAND_MUTED); note.setFont(new Font("SansSerif", Font.BOLD, 10)); brand.add(note);
         JPanel form = new JPanel(); form.setBackground(BG); form.setBorder(new EmptyBorder(48, 48, 40, 48)); form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
-        JLabel heading = new JLabel("Connect to chat"); heading.setFont(new Font("SansSerif", Font.BOLD, 25)); heading.setForeground(FG);
-        JLabel sub = new JLabel("Chat with people on your local network"); sub.setForeground(MUTED); sub.setFont(new Font("SansSerif", Font.PLAIN, 13));
-        form.add(Box.createVerticalGlue()); form.add(heading); form.add(Box.createVerticalStrut(8)); form.add(sub); form.add(Box.createVerticalStrut(30));
-        form.add(fieldLabel("YOUR NAME")); user = field(preferences.get("displayName", "Guest")); form.add(user); form.add(Box.createVerticalStrut(18));
-        form.add(fieldLabel("SERVER ADDRESS")); host = field(preferences.get("serverHost", "127.0.0.1")); form.add(host); form.add(Box.createVerticalStrut(18));
-        form.add(fieldLabel("TCP PORT")); port = field(preferences.get("serverPort", "5000")); form.add(port); form.add(Box.createVerticalStrut(16));
+        JLabel heading = new JLabel(secure ? "Sign in to SYNQ" : "Connect to chat"); heading.setFont(new Font("SansSerif", Font.BOLD, 25)); heading.setForeground(FG);
+        JLabel sub = new JLabel(secure ? "Password checked over TLS, then chat on the LAN" : "Chat with people on your local network"); sub.setForeground(MUTED); sub.setFont(new Font("SansSerif", Font.PLAIN, 13));
+        form.add(Box.createVerticalGlue()); form.add(heading); form.add(Box.createVerticalStrut(8)); form.add(sub); form.add(Box.createVerticalStrut(secure ? 22 : 30));
+        form.add(fieldLabel(secure ? "USERNAME" : "YOUR NAME")); user = field(preferences.get("displayName", "Guest")); form.add(user); form.add(Box.createVerticalStrut(secure ? 12 : 18));
+        if (secure) {
+            form.add(fieldLabel("PASSWORD")); passwordField = new JPasswordField(); styleField(passwordField); form.add(passwordField); form.add(Box.createVerticalStrut(12));
+        }
+        form.add(fieldLabel("SERVER ADDRESS")); host = field(preferences.get("serverHost", "127.0.0.1")); form.add(host); form.add(Box.createVerticalStrut(secure ? 12 : 18));
+        form.add(fieldLabel(secure ? "CHAT PORT" : "TCP PORT")); port = field(preferences.get("serverPort", "5000")); form.add(port); form.add(Box.createVerticalStrut(16));
         JButton appearance = smallButton(themeMode == ThemeMode.DARK ? "Switch to Light Mode" : "Switch to Dark Mode"); appearance.setAlignmentX(Component.LEFT_ALIGNMENT); form.add(appearance); form.add(Box.createVerticalStrut(16));
         appearance.addActionListener(e -> switchConnectionTheme());
-        connectButton = button("Connect to SYNQ"); connectButton.setAlignmentX(Component.LEFT_ALIGNMENT); form.add(connectButton);
+        connectButton = button(secure ? "Log in" : "Connect to SYNQ");
+        if (secure) {
+            registerButton = smallButton("Create account"); registerButton.addActionListener(e -> connect(true));
+            JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)); actions.setOpaque(false); actions.setAlignmentX(Component.LEFT_ALIGNMENT);
+            actions.add(connectButton); actions.add(Box.createHorizontalStrut(10)); actions.add(registerButton); actions.setMaximumSize(new Dimension(Integer.MAX_VALUE, 46)); form.add(actions);
+            passwordField.addActionListener(e -> connect());
+        } else { connectButton.setAlignmentX(Component.LEFT_ALIGNMENT); form.add(connectButton); }
         status = new JLabel("  ●  Not connected"); status.setForeground(MUTED); status.setFont(new Font("SansSerif", Font.PLAIN, 12)); status.setBorder(new EmptyBorder(16, 0, 0, 0)); form.add(status); form.add(Box.createVerticalGlue());
         connectButton.addActionListener(e -> connect()); user.addActionListener(e -> connect()); host.addActionListener(e -> connect()); port.addActionListener(e -> connect());
         shell.add(brand); shell.add(form); frame.setContentPane(shell); frame.getRootPane().setDefaultButton(connectButton); frame.setVisible(true);
     }
 
-    /** Socket connect and JOIN happen off the Swing event thread. */
-    private void connect() {
+    /** "secure" (default: TLS login + NIO chat with a token), "classic" (plain JOIN) or "tls" (full-TLS chat). */
+    private static String clientMode() { return System.getProperty("lanlink.client.mode", "secure").toLowerCase(Locale.ROOT); }
+
+    private void connect() { connect(false); }
+
+    /** Login, socket connect and JOIN happen off the Swing event thread. */
+    private void connect(boolean createAccount) {
         if (connectButton != null) connectButton.setEnabled(false);
-        String address = host.getText().trim(), name = user.getText().trim(), mode = System.getProperty("lanlink.client.mode", "classic");
+        if (registerButton != null) registerButton.setEnabled(false);
+        String address = host.getText().trim(), name = user.getText().trim(), mode = clientMode();
+        boolean secure = mode.equals("secure");
         int portNumber;
         try { portNumber = Integer.parseInt(port.getText().trim()); if (portNumber < 1 || portNumber > 65534) throw new NumberFormatException(); }
         catch (NumberFormatException ex) { connectFailed("Port must be between 1 and 65534"); return; }
         if (name.isBlank() || name.length() > 24) { connectFailed("Name must be between 1 and 24 characters"); return; }
+        String secret = secure ? new String(passwordField.getPassword()) : "";
+        if (secure) { try { UserStore.validate(name, secret); } catch (IllegalArgumentException invalid) { connectFailed(invalid.getMessage()); return; } }
         preferences.put("displayName", name); preferences.put("serverHost", address); preferences.put("serverPort", Integer.toString(portNumber));
-        status.setText("  ●  Connecting...");
-        final int tcpPort = portNumber;
+        status.setText(secure ? "  ●  Signing in over TLS..." : "  ●  Connecting...");
+        final int tcpPort = portNumber, loginPort = authPort;
+        AtomicInteger stagePort = new AtomicInteger(tcpPort); // which port the current step talks to (for error messages)
         new SwingWorker<ConnectionResult, Void>() {
             @Override protected ConnectionResult doInBackground() throws Exception {
                 InetAddress resolved = InetAddress.getByName(address);
+                String account = name, token = null; Role role = Role.USER;
+                if (secure) {
+                    // M5: password only travels inside TLS (5443); the server answers with a session token.
+                    stagePort.set(loginPort);
+                    AuthClient auth = new AuthClient(TlsContexts.clientFromSettings(), address, resolved, loginPort);
+                    if (createAccount) auth.register(name, secret);
+                    AuthClient.Login login = auth.login(name, secret);
+                    account = login.username(); token = login.token(); role = login.role();
+                    stagePort.set(tcpPort);
+                }
                 Socket connectedSocket;
                 String tlsVersion = "", tlsCipher = "";
-                if (mode.equalsIgnoreCase("tls")) {
-                    String store = System.getProperty("lanlink.truststore", "client-truststore.p12"), password = System.getProperty("lanlink.trustpass", System.getenv("SYNQ_TLS_TRUSTPASS"));
-                    if (password == null) throw new IOException("Set -Dlanlink.trustpass for the configured truststore");
-                    KeyStore keys = KeyStore.getInstance("PKCS12"); try (InputStream stream = new FileInputStream(store)) { keys.load(stream, password.toCharArray()); }
-                    TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()); trust.init(keys);
-                    SSLContext context = SSLContext.getInstance("TLS"); context.init(null, trust.getTrustManagers(), null);
-                    Socket transport = new Socket(); transport.connect(new InetSocketAddress(resolved, tcpPort), CONNECT_TIMEOUT_MILLIS);
-                    SSLSocket ssl = (SSLSocket) context.getSocketFactory().createSocket(transport, address, tcpPort, true);
-                    SSLParameters parameters = ssl.getSSLParameters(); parameters.setEndpointIdentificationAlgorithm("HTTPS");
-                    parameters.setProtocols(Arrays.stream(ssl.getSupportedProtocols()).filter(p -> p.equals("TLSv1.3") || p.equals("TLSv1.2")).toArray(String[]::new)); ssl.setSSLParameters(parameters); ssl.startHandshake();
+                if (mode.equals("tls")) {
+                    SSLSocket ssl = TlsContexts.connect(TlsContexts.clientFromSettings(), address, resolved, tcpPort, CONNECT_TIMEOUT_MILLIS);
                     tlsVersion = ssl.getSession().getProtocol(); tlsCipher = ssl.getSession().getCipherSuite(); connectedSocket = ssl;
                 } else { Socket tcp = new Socket(); tcp.connect(new InetSocketAddress(resolved, tcpPort), CONNECT_TIMEOUT_MILLIS); connectedSocket = tcp; }
                 connectedSocket.setTcpNoDelay(true); connectedSocket.setKeepAlive(true);
                 connectedSocket.setSoTimeout(READ_TIMEOUT_MILLIS); // M1: blocking reads give up after this long (SocketTimeoutException)
                 DataInputStream serverInput = new DataInputStream(connectedSocket.getInputStream());
-                OutputStream stream = connectedSocket.getOutputStream(); stream.write(Protocol.frame("JOIN\t" + Protocol.enc(name))); stream.flush();
+                OutputStream stream = connectedSocket.getOutputStream(); stream.write(Protocol.frame("JOIN\t" + Protocol.enc(account) + (token == null ? "" : "\t" + token))); stream.flush();
                 String[] identity = Protocol.fields(Protocol.read(serverInput));
+                if (identity[0].equals("ERROR") && identity.length > 1) {
+                    connectedSocket.close();
+                    String reason = Protocol.dec(identity[1]);
+                    throw new AuthClient.AuthException(secure ? reason : reason + ". This server requires login: start the client without --mode=tcp.");
+                }
                 if (!identity[0].equals("IDENTITY") || identity.length < 2) throw new IOException("Server did not assign a session ID");
-                return new ConnectionResult(connectedSocket, resolved, serverInput, identity[1], tlsVersion, tlsCipher);
+                return new ConnectionResult(connectedSocket, resolved, serverInput, identity[1], tlsVersion, tlsCipher, account, role, token);
             }
             @Override protected void done() {
                 try {
                     ConnectionResult result = get(); socket = result.socket(); serverAddress = result.address();
-                    in = result.input(); out = socket.getOutputStream(); currentUser = name; selfId = result.sessionId(); negotiatedTlsVersion = result.tlsVersion(); negotiatedTlsCipher = result.tlsCipher();
+                    in = result.input(); out = socket.getOutputStream(); currentUser = result.account(); selfId = result.sessionId(); negotiatedTlsVersion = result.tlsVersion(); negotiatedTlsCipher = result.tlsCipher();
+                    sessionRole = result.role(); sessionToken = result.token();
                     connectedHost = address; connectedPort = tcpPort;
                     if (!negotiatedTlsVersion.isEmpty()) System.out.println("TLS client negotiated protocol=" + negotiatedTlsVersion + " cipher=" + negotiatedTlsCipher);
+                    if (sessionToken != null) System.out.println("Logged in over TLS as " + currentUser + " role=" + sessionRole + "; joined NIO chat with session token");
                     writer = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "synq-writer"); t.setDaemon(true); return t; });
-                    connected = true; showChat(mode.equalsIgnoreCase("tls"));
+                    connected = true; showChat(mode.equals("tls"));
                     Thread reader = new Thread(ChatClient.this::readLoop, "synq-reader"); reader.setDaemon(true); reader.start(); startHeartbeat(tcpPort);
-                } catch (Exception ex) { System.err.println("Connect failed: " + ex); connectFailed(ConnectionErrors.describe(ex, address, tcpPort)); }
+                } catch (Exception ex) {
+                    System.err.println("Connect failed: " + ex);
+                    Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+                    if (cause instanceof AuthClient.AuthException refused) connectFailed((createAccount ? "Could not sign up: " : "Login failed: ") + refused.getMessage());
+                    else {
+                        String message = ConnectionErrors.describe(ex, address, stagePort.get());
+                        if (secure && stagePort.get() == loginPort) message += "\n\n(Step: TLS login on port " + loginPort + ". Is the server running in the default `server` mode?)";
+                        connectFailed(message);
+                    }
+                }
             }
         }.execute();
     }
@@ -184,6 +232,7 @@ public final class ChatClient {
 
     private void connectFailed(String message) {
         if (connectButton != null) connectButton.setEnabled(true);
+        if (registerButton != null) registerButton.setEnabled(true);
         if (status != null) status.setText("  ●  Not connected");
         JOptionPane.showMessageDialog(frame, message, "Connection failed", JOptionPane.ERROR_MESSAGE);
     }
@@ -716,10 +765,11 @@ public final class ChatClient {
     }
 
     private JLabel fieldLabel(String text) { JLabel label = new JLabel(text); label.setForeground(MUTED); label.setFont(new Font("SansSerif", Font.BOLD, 10)); label.setAlignmentX(Component.LEFT_ALIGNMENT); return label; }
-    private JTextField field(String text) { JTextField field = new JTextField(text); field.setBackground(SURFACE); field.setForeground(FG); field.setCaretColor(FG); field.setFont(new Font("SansSerif", Font.PLAIN, 13)); Color line = themeMode == ThemeMode.DARK ? new Color(54, 68, 88) : new Color(195, 207, 220); field.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(line), new EmptyBorder(11, 12, 11, 12))); field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44)); field.setAlignmentX(Component.LEFT_ALIGNMENT); return field; }
+    private JTextField field(String text) { JTextField field = new JTextField(text); styleField(field); return field; }
+    private void styleField(JTextField field) { field.setBackground(SURFACE); field.setForeground(FG); field.setCaretColor(FG); field.setFont(new Font("SansSerif", Font.PLAIN, 13)); Color line = themeMode == ThemeMode.DARK ? new Color(54, 68, 88) : new Color(195, 207, 220); field.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(line), new EmptyBorder(11, 12, 11, 12))); field.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44)); field.setAlignmentX(Component.LEFT_ALIGNMENT); }
     private JButton button(String text) { ModernButton button = new ModernButton(text, true); button.setFont(new Font("Segoe UI", Font.BOLD, 13)); button.setBorder(new EmptyBorder(10, 16, 10, 16)); return button; }
     private JButton smallButton(String text) { ModernButton button = new ModernButton(text, false); button.setFont(new Font("Segoe UI", Font.PLAIN, 11)); button.setBorder(new EmptyBorder(8, 12, 8, 12)); return button; }
-    private record ConnectionResult(Socket socket, InetAddress address, DataInputStream input, String sessionId, String tlsVersion, String tlsCipher) { }
+    private record ConnectionResult(Socket socket, InetAddress address, DataInputStream input, String sessionId, String tlsVersion, String tlsCipher, String account, Role role, String token) { }
     private record TypingUser(String name, long lastUpdate, Set<String> audienceIds, boolean broadcast) { }
     private static final class RoundedPanel extends JPanel {
         private final Color fill; private final int radius; RoundedPanel(Color fill, int radius) { this.fill = fill; this.radius = radius; setOpaque(false); }

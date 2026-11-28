@@ -1,8 +1,13 @@
 package com.lanlink.nio;
 
 import com.lanlink.protocol.Protocol;
+import com.lanlink.security.AuthClient;
+import com.lanlink.security.TlsContexts;
 
 import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -52,18 +57,42 @@ public final class LoadBot {
         int count = 200;
         String host = "127.0.0.1";
         int port = 5000;
+        int authPort = 5443;
         long intervalSeconds = 4;
+        boolean login = true;
         int positional = 0;
         for (String arg : args) {
             if (arg.startsWith("--interval=")) intervalSeconds = Long.parseLong(arg.substring("--interval=".length()));
+            else if (arg.startsWith("--auth-port=")) authPort = Integer.parseInt(arg.substring("--auth-port=".length()));
+            else if (arg.equals("--no-login")) login = false;
             else if (positional == 0) { count = Integer.parseInt(arg); positional++; }
             else if (positional == 1) { host = arg; positional++; }
             else if (positional == 2) { port = Integer.parseInt(arg); positional++; }
-            else throw new IllegalArgumentException("Usage: loadbot [count] [host] [chatPort] [--interval=seconds]");
+            else throw new IllegalArgumentException("Usage: loadbot [count] [host] [chatPort] [--interval=seconds] [--auth-port=5443] [--no-login]");
         }
         if (count < 1 || count > NioChatServer.MAX_CLIENTS) throw new IllegalArgumentException("count must be 1.." + NioChatServer.MAX_CLIENTS);
-        LoadBot bot = new LoadBot(new InetSocketAddress(InetAddress.getByName(host), port), count, intervalSeconds * 1000);
+        InetAddress address = InetAddress.getByName(host);
+        LoadBot bot = new LoadBot(new InetSocketAddress(address, port), count, intervalSeconds * 1000);
+        if (login) loginOnce(bot, host, address, authPort);
         bot.run();
+    }
+
+    /** One TLS login for a throwaway bot account; every bot connection reuses that token ("account#N"). */
+    private static void loginOnce(LoadBot bot, String host, InetAddress address, int authPort) {
+        try {
+            AuthClient auth = new AuthClient(TlsContexts.clientFromSettings(), host, address, authPort);
+            byte[] random = new byte[12];
+            new SecureRandom().nextBytes(random);
+            String account = "loadbot-" + HexFormat.of().formatHex(random, 0, 2);
+            String password = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
+            auth.register(account, password);
+            AuthClient.Login login = auth.login(account, password);
+            bot.useToken(login.token(), login.username());
+            System.out.println("[loadbot] logged in over TLS as " + login.username() + "; bots join as " + login.username() + "#N with its token");
+        } catch (Exception ex) {
+            System.out.println("[loadbot] TLS login on " + host + ":" + authPort + " failed (" + ex.getMessage()
+                    + "); joining WITHOUT a token - only `server tcp` / `server tls` accept that");
+        }
     }
 
     /** Opens the connections and runs the event loop until the process is stopped (Ctrl+C). */
