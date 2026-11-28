@@ -2,6 +2,7 @@ package com.lanlink.nio;
 
 import com.lanlink.protocol.Frames;
 import com.lanlink.protocol.Protocol;
+import com.lanlink.security.TokenStore;
 import com.lanlink.server.ChatServer;
 import com.lanlink.tcp.ReceiptTracker;
 import com.lanlink.server.Log;
@@ -48,6 +49,7 @@ public final class NioChatServer {
 
     private final String bindHost;
     private final int port;
+    private final TokenStore tokens;
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
     private final ReceiptTracker receipts = new ReceiptTracker();
     /** Joined sessions by id, in join order. Selector thread only. */
@@ -60,9 +62,11 @@ public final class NioChatServer {
     private long lastRosterAt;
     private long lastHousekeepingAt;
 
-    public NioChatServer(String bindHost, int port) {
+    /** @param tokens session tokens issued by the TLS auth service; JOIN must present one of them */
+    public NioChatServer(String bindHost, int port, TokenStore tokens) {
         this.bindHost = bindHost;
         this.port = port;
+        this.tokens = tokens;
     }
 
     public int joinedClients() {
@@ -193,6 +197,7 @@ public final class NioChatServer {
     }
 
     private void process(NioPeer peer, String frame) {
+        if (peer.closeAfterFlush) return; // rejected connection: ignore anything else it sends
         String[] fields = Protocol.fields(frame);
         switch (fields[0]) {
             case "JOIN" -> join(peer, fields);
@@ -221,21 +226,30 @@ public final class NioChatServer {
     }
 
     private void join(NioPeer peer, String[] fields) {
-        if (peer.name != null || fields.length != 2) {
+        if (peer.name != null || fields.length < 2 || fields.length > 3) {
             drop(peer);
             return;
         }
-        String name = Protocol.dec(fields[1]);
-        if (name.isBlank() || name.length() > 24) {
-            drop(peer);
+        String requested = Protocol.dec(fields[1]);
+        // M5: only a token issued by the TLS login service (and bound to this client's IP) may join.
+        TokenStore.Result check = fields.length == 3 ? tokens.validate(fields[2], peer.address)
+                : new TokenStore.Result(null, "no session token (log in through the TLS service first)");
+        if (!check.ok()) {
+            Log.info("NIO JOIN rejected remote=" + peer.address.getHostAddress() + " reason=" + check.problem());
+            reject(peer, "Login required: " + check.problem());
             return;
         }
+        String username = check.grant().username();
+        // Display name is the account name; "account#label" is allowed so one account can run several sessions (LoadBot).
+        String name = requested.equals(username) || requested.startsWith(username + "#") && requested.length() <= 24 ? requested : username;
         peer.name = name;
+        peer.username = username;
+        peer.role = check.grant().role();
         joined.put(peer.id, peer);
         joinedClients = joined.size();
         // Other threads (file service, admin tools) reach this client through the task queue.
-        Sessions.register(new Sessions.Session(peer.id, name, name, peer.address, frame -> execute(() -> send(peer, frame))));
-        Log.event("join", "NIO client joined id=" + peer.id + " name=" + peer.name + " thread=" + Thread.currentThread().getName());
+        Sessions.register(new Sessions.Session(peer.id, name, username, peer.address, frame -> execute(() -> send(peer, frame))));
+        Log.event("join", "NIO client joined id=" + peer.id + " name=" + peer.name + " role=" + peer.role + " thread=" + Thread.currentThread().getName());
         send(peer, "IDENTITY\t" + peer.id);
         broadcast("NOTICE\t" + Protocol.enc(peer.name + " joined"));
         rosterDirty = true;
@@ -341,6 +355,12 @@ public final class NioChatServer {
 
     private void error(NioPeer peer, String message) {
         send(peer, "ERROR\t" + Protocol.enc(message));
+    }
+
+    /** Sends an error, then closes the connection once the error frame has been written (see write()). */
+    private void reject(NioPeer peer, String message) {
+        error(peer, message);
+        peer.closeAfterFlush = true;
     }
 
     /** Queues a frame and asks the selector for write readiness. Selector thread only. */

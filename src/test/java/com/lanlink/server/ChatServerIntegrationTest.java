@@ -1,6 +1,8 @@
 package com.lanlink.server;
 
 import com.lanlink.protocol.Protocol;
+import com.lanlink.security.Role;
+import com.lanlink.security.TokenStore;
 import org.junit.jupiter.api.Test;
 import java.io.*;
 import java.net.*;
@@ -239,7 +241,8 @@ class ChatServerIntegrationTest {
     private static final class TestClient implements Closeable {
         final Socket socket = new Socket(); final DataInputStream input; final OutputStream output; final Queue<String[]> pending = new ArrayDeque<>();
         TestClient(int port) throws IOException { socket.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 1000); socket.setSoTimeout(120); input = new DataInputStream(socket.getInputStream()); output = socket.getOutputStream(); }
-        void join(String name) throws IOException { send("JOIN\t" + Protocol.enc(name)); }
+        // The NIO server requires a session token from the TLS login service; tests issue one directly (classic ignores it).
+        void join(String name) throws IOException { send("JOIN\t" + Protocol.enc(name) + "\t" + TokenStore.shared().issue(name, Role.USER, InetAddress.getLoopbackAddress()).token()); }
         void send(String frame) throws IOException { output.write(Protocol.frame(frame)); output.flush(); }
         void sendFragmented(String frame, int chunkSize) throws Exception { byte[] bytes = Protocol.frame(frame); for (int i = 0; i < bytes.length; i += chunkSize) { output.write(bytes, i, Math.min(chunkSize, bytes.length - i)); output.flush(); Thread.sleep(2); } }
         String[] await(String command, Duration timeout) throws Exception {

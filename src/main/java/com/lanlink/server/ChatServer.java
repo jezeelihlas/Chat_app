@@ -4,13 +4,14 @@ import com.lanlink.nio.NioChatServer;
 import com.lanlink.nio.ServerMonitor;
 import com.lanlink.protocol.Frames;
 import com.lanlink.protocol.Protocol;
+import com.lanlink.security.TlsContexts;
+import com.lanlink.security.TokenStore;
 import com.lanlink.tcp.ReceiptTracker;
 import com.lanlink.udp.UdpHeartbeatServer;
 import javax.net.ssl.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.security.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -38,18 +39,14 @@ public final class ChatServer {
     public static void start(String mode, String bindHost, int port) throws Exception {
         String selected = mode.toLowerCase(Locale.ROOT);
         if (selected.equals("tcp")) selected = "classic";
-        if (selected.equals("nio")) { new NioChatServer(bindHost, port).run(); return; }
+        if (selected.equals("nio")) { new NioChatServer(bindHost, port, TokenStore.shared()).run(); return; }
         boolean tls = selected.equals("tls");
         if (!selected.equals("classic") && !tls) throw new IllegalArgumentException("mode: classic | nio | tls");
         ServerSocket server;
         if (tls) {
-            String store = System.getProperty("lanlink.keystore", "server.p12"), password = System.getProperty("lanlink.storepass", System.getenv("SYNQ_TLS_STOREPASS"));
-            if (password == null) throw new IllegalArgumentException("Set -Dlanlink.storepass and provide server.p12");
-            KeyStore keys = KeyStore.getInstance("PKCS12"); try (InputStream in = new FileInputStream(store)) { keys.load(in, password.toCharArray()); }
-            KeyManagerFactory km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()); km.init(keys, password.toCharArray());
-            SSLContext context = SSLContext.getInstance("TLS"); context.init(km.getKeyManagers(), null, new SecureRandom());
+            SSLContext context = TlsContexts.serverFromSettings(); // key store -> KeyManagerFactory -> SSLContext (shared with the auth service)
             SSLServerSocket secure = (SSLServerSocket) context.getServerSocketFactory().createServerSocket();
-            secure.setEnabledProtocols(Arrays.stream(secure.getSupportedProtocols()).filter(p -> p.equals("TLSv1.3") || p.equals("TLSv1.2")).toArray(String[]::new));
+            secure.setEnabledProtocols(TlsContexts.modernProtocols(secure.getSupportedProtocols()));
             server = secure;
         } else server = new ServerSocket();
         InetSocketAddress bindAddress = bindAddress(bindHost, port);

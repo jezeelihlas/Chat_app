@@ -10,7 +10,8 @@ package com.lanlink.protocol;
  *
  * <pre>
  * CHAT CONNECTION (TCP 5000: NIO default; also `server tcp` / `server tls`)
- *   C→S JOIN            name [token]            token required by the NIO server (M5)
+ *   C→S JOIN            name token              token from LOGIN; required by the NIO server (M5).
+ *                                               name = username or "username#label"; tcp/tls modes ignore the token
  *   S→C IDENTITY        sessionId
  *   S→C USERS           (sessionId name)*       roster, batched every 500 ms
  *   S→C NOTICE          text
@@ -29,6 +30,13 @@ package com.lanlink.protocol;
  *   C→S LEAVE
  *   S→C ERROR           text
  *
+ * TLS AUTH SERVICE (TCP 5443, every frame encrypted by TLS; one request per connection) (M5)
+ *   C→S REGISTER        username password
+ *   S→C REGISTERED      username
+ *   C→S LOGIN           username password nonce timestampMillis
+ *   S→C LOGIN_OK        token expiresAtMillis role(USER|ADMIN) username
+ *   S→C AUTH_ERROR      reason                        wrong password, replayed nonce, stale timestamp...
+ *
  * UDP HEARTBEAT / PING (chat port + 1)
  *   C→S HEARTBEAT       sessionId seq
  *   S→C HEARTBEAT_ACK   seq
@@ -44,4 +52,11 @@ public final class Frames {
     public static final String READ = "READ";
     public static final String TCP_PING = "TCP_PING";
     public static final String TCP_PONG = "TCP_PONG";
+
+    // M5 – TLS auth service
+    public static final String REGISTER = "REGISTER";
+    public static final String REGISTERED = "REGISTERED";
+    public static final String LOGIN = "LOGIN";
+    public static final String LOGIN_OK = "LOGIN_OK";
+    public static final String AUTH_ERROR = "AUTH_ERROR";
 }
