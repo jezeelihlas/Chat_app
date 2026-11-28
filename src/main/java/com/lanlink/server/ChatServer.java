@@ -2,7 +2,9 @@ package com.lanlink.server;
 
 import com.lanlink.nio.NioChatServer;
 import com.lanlink.nio.ServerMonitor;
+import com.lanlink.protocol.Frames;
 import com.lanlink.protocol.Protocol;
+import com.lanlink.tcp.ReceiptTracker;
 import com.lanlink.udp.UdpHeartbeatServer;
 import javax.net.ssl.*;
 import java.io.*;
@@ -21,6 +23,7 @@ public final class ChatServer {
     private static final Set<Peer> PEERS = ConcurrentHashMap.newKeySet();
     public static final int MAX_CLIENTS = 256;
     private static final Map<Integer, Runnable> STOP_HANDLERS = new ConcurrentHashMap<>();
+    private static final ReceiptTracker RECEIPTS = new ReceiptTracker();
     private static volatile boolean rosterDirty;
     private ChatServer() { }
 
@@ -114,6 +117,8 @@ public final class ChatServer {
                     case "CHAT" -> routeClassic(peer, fields);
                     case "TYPING_START" -> updateClassicTyping(peer, fields);
                     case "TYPING_STOP" -> stopClassicTyping(peer);
+                    case Frames.READ -> { if (peer.name != null && fields.length == 2) RECEIPTS.markRead(fields[1], peer.id).flatMap(ChatServer::findPeer).ifPresent(sender -> safeSend(sender, Frames.READ + "\t" + fields[1] + "\t" + peer.id)); }
+                    case Frames.TCP_PING -> send(peer, Frames.TCP_PONG + "\t" + (fields.length > 1 ? fields[1] : ""));
                     case "LEAVE" -> { return; }
                     default -> send(peer, "ERROR\t" + Protocol.enc("Unknown command"));
                 }
@@ -141,10 +146,13 @@ public final class ChatServer {
                 .append(Protocol.enc(sender.name)).append('\t').append(System.currentTimeMillis()).append('\t').append(Protocol.enc(message));
         if (all) event.append("\t*"); else for (String id : targets) event.append('\t').append(id);
         String frame = event.toString();
-        int delivered = 0;
-        for (Peer peer : PEERS) if (peer == sender || peer.name != null && (all || targets.contains(peer.id))) try { send(peer, frame); if (peer != sender) delivered++; }
+        int delivered = 0; List<String> written = new ArrayList<>();
+        for (Peer peer : PEERS) if (peer == sender || peer.name != null && (all || targets.contains(peer.id))) try { send(peer, frame); if (peer != sender) { delivered++; written.add(peer.id); } }
         catch (IOException ex) { peer.close(); }
+        RECEIPTS.track(messageId, sender.id, written);
         send(sender, "MESSAGE_ACCEPTED\t" + messageId + "\t" + delivered);
+        // M1: blocking writes above have returned, so every recipient copy is in its socket: tell the sender (✓).
+        send(sender, Frames.DELIVERED + "\t" + messageId + "\t" + delivered);
         Log.event("chat", "CHAT routed id=" + messageId + " sender=" + sender.id + " recipients=" + delivered + " broadcast=" + all + " thread=" + Thread.currentThread().getName());
     }
 

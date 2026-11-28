@@ -1,0 +1,47 @@
+package com.lanlink.protocol;
+
+/**
+ * Every SYNQ frame type, in one place.
+ *
+ * TCP services (chat 5000, TLS auth 5443, file 5002) send text frames with the 4-byte length
+ * prefix from {@link Protocol}; UDP (5001) and multicast (230.0.0.50:5003) send one frame per
+ * datagram. Fields are TAB-separated; user text (names, messages, file names) is Base64URL
+ * ({@link Protocol#enc}). "C→S" = client to server, "S→C" = server to client.
+ *
+ * <pre>
+ * CHAT CONNECTION (TCP 5000: NIO default; also `server tcp` / `server tls`)
+ *   C→S JOIN            name [token]            token required by the NIO server (M5)
+ *   S→C IDENTITY        sessionId
+ *   S→C USERS           (sessionId name)*       roster, batched every 500 ms
+ *   S→C NOTICE          text
+ *   C→S CHAT            text (recipientId+ | *)
+ *   S→C CHAT            messageId senderId senderName timestamp text (recipientId+ | *)
+ *   S→C MESSAGE_ACCEPTED messageId recipientCount     server queued the message
+ *   S→C DELIVERED       messageId recipientCount     all recipient copies written to their sockets (M1, ✓)
+ *   C→S READ            messageId                     recipient displayed the message (M1)
+ *   S→C READ            messageId readerId            forwarded to the sender (M1, ✓✓ when all have read)
+ *   C→S TCP_PING        n                             probe after a client read timeout (M1)
+ *   S→C TCP_PONG        n
+ *   C→S TYPING_START    (recipientId+ | *)
+ *   S→C TYPING_START    senderId senderName (recipientId+ | *)
+ *   C→S TYPING_STOP
+ *   S→C TYPING_STOP     senderId
+ *   C→S LEAVE
+ *   S→C ERROR           text
+ *
+ * UDP HEARTBEAT / PING (chat port + 1)
+ *   C→S HEARTBEAT       sessionId seq
+ *   S→C HEARTBEAT_ACK   seq
+ *   C→S PING            pingId sessionId
+ *   S→C PONG            pingId
+ * </pre>
+ */
+public final class Frames {
+    private Frames() { }
+
+    // M1 – TCP reliability
+    public static final String DELIVERED = "DELIVERED";
+    public static final String READ = "READ";
+    public static final String TCP_PING = "TCP_PING";
+    public static final String TCP_PONG = "TCP_PONG";
+}
