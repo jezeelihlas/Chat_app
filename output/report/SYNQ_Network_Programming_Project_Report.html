@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SYNQ Network Programming Project Report</title>
+<!-- Source of output/pdf/SYNQ_Network_Programming_Project_Report.pdf.
+     Rebuild: msedge --headless=new --no-pdf-header-footer --print-to-pdf=<pdf> <this file> -->
+<style>
+  @page {
+    size: A4;
+    margin: 18mm 18mm 20mm 18mm;
+    @bottom-left { content: "IN23-S5-IN3111 - Network Programming | Group 38 | SYNQ"; font: 8pt Arial, sans-serif; color: #6b7a80; }
+    @bottom-right { content: "Page " counter(page); font: 8pt Arial, sans-serif; color: #6b7a80; }
+  }
+  @page :first { @bottom-left { content: none; } @bottom-right { content: none; } }
+  :root { --teal: #0b7f79; --ink: #173a3f; --muted: #66787d; --soft: #eef6f6; --line: #d6e3e4; }
+  body { font: 10pt/1.45 Arial, Helvetica, sans-serif; color: #1d2a2d; margin: 0; }
+  h1, h2, h3 { color: var(--ink); line-height: 1.2; }
+  h2 { color: var(--teal); font-size: 19pt; margin: 0 0 8pt; padding-top: 2pt; break-after: avoid; page-break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 12pt 0 4pt; break-after: avoid; page-break-after: avoid; }
+  .together { break-inside: avoid; page-break-inside: avoid; }
+  p { margin: 0 0 7pt; }
+  ul, ol { margin: 0 0 8pt 16pt; padding: 0; }
+  li { margin: 0 0 3pt; }
+  code { font: 8.6pt Consolas, "Courier New", monospace; background: var(--soft); padding: 0 2pt; border-radius: 2pt; }
+  table { width: 100%; border-collapse: collapse; margin: 6pt 0 10pt; font-size: 8.8pt; }
+  th { background: var(--ink); color: #fff; text-align: left; padding: 5pt 6pt; font-weight: bold; }
+  td { border-bottom: 1px solid var(--line); padding: 5pt 6pt; vertical-align: top; }
+  tr:nth-child(even) td { background: #f7fbfb; }
+  .page { page-break-after: always; }
+  .cover { height: 245mm; display: flex; flex-direction: column; }
+  .brand { color: var(--teal); font-weight: bold; letter-spacing: 5pt; font-size: 13pt; margin-top: 40mm; }
+  .cover h1 { font-size: 40pt; margin: 10pt 0 6pt; }
+  .subtitle { color: var(--muted); font-size: 16pt; }
+  .meta { margin-top: 26mm; border-left: 4pt solid var(--teal); background: var(--soft); }
+  .meta td { border-bottom: 1px solid var(--line); background: transparent !important; padding: 8pt 12pt; font-size: 9.5pt; }
+  .meta td:first-child { font-weight: bold; width: 32%; }
+  .tagline { margin-top: auto; color: var(--muted); font-size: 9pt; }
+  .note { color: var(--muted); font-size: 8.6pt; }
+  .flow { display: grid; grid-template-columns: 1fr 1.3fr 1.6fr; gap: 0; border: 1px solid var(--line); background: var(--soft); margin: 6pt 0 10pt; font-size: 8.6pt; }
+  .flow div { padding: 5pt 7pt; border-bottom: 1px solid var(--line); }
+  .flow .h { background: var(--ink); color: #fff; font-weight: bold; }
+  .tag { display: inline-block; background: var(--teal); color: #fff; font-size: 7.5pt; font-weight: bold; padding: 0 4pt; border-radius: 2pt; margin-left: 3pt; }
+  .keep { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<section class="page cover">
+  <div class="brand">S Y N Q</div>
+  <h1>Java LAN Chat<br>Application</h1>
+  <div class="subtitle">Network Programming Project Report</div>
+  <table class="meta">
+    <tr><td>MODULE</td><td>IN23-S5-IN3111 - Network Programming</td></tr>
+    <tr><td>GROUP</td><td>38</td></tr>
+    <tr><td>TEAM</td><td>&lt;M1 NAME&gt; (234099V), &lt;M2 NAME&gt; (234092T), &lt;M3 NAME&gt; (234145K), &lt;M4 NAME&gt; (234014J), &lt;M5 NAME&gt; (234041M)</td></tr>
+    <tr><td>APPLICATION</td><td>Java Swing client-server LAN messenger with an integrated NIO, UDP, multicast, file and TLS stack</td></tr>
+  </table>
+  <div class="tagline">A practical study of TCP reliability, UDP and multicast, multithreading and synchronization, Java NIO, and TLS security in one local-network messaging system.</div>
+</section>
+
+<section>
+  <h2>1. Abstract and Objectives</h2>
+  <p>SYNQ is a Java desktop messenger for a local area network. Every networking concept from the module has a real job in it. A client discovers the server by <b>multicast</b>, logs in over <b>TLS</b> and receives a session token, and joins a <b>Java NIO</b> chat server with that token. It chats over <b>TCP</b> with delivery and read receipts, sends files through a <b>multithreaded</b> TCP file service, and keeps sending <b>UDP</b> heartbeats and pings that drive presence, round-trip time and loss statistics.</p>
+  <p>Earlier, SYNQ offered three alternative server modes (threaded TCP, NIO and TLS) that did the same job. This version makes NIO the default chat server and adds a separate service for each remaining concept. The threaded and full-TLS servers remain as comparison modes.</p>
+  <h3>Project objectives</h3>
+  <ul>
+    <li>Exchange framed messages reliably over TCP, with message IDs, delivery/read receipts and clear timeout handling.</li>
+    <li>Use UDP for heartbeats, RTT and loss measurement, and multicast for server discovery and LAN announcements.</li>
+    <li>Handle file transfers concurrently with a bounded thread pool, <code>Callable</code>/<code>Future</code> and synchronized shared state.</li>
+    <li>Serve many chat clients from one selector thread with Java NIO, and measure it against thread-per-client.</li>
+    <li>Protect credentials with TLS, salted password hashes, expiring session tokens and replay protection.</li>
+    <li>Keep all network work off Swing's Event Dispatch Thread.</li>
+  </ul>
+
+  <h2 style="margin-top:14pt">2. Architecture and Message Flow</h2>
+  <p><code>server</code> starts every service in one process (<code>SynqServer</code>). Each member's code lives in its own package.</p>
+  <table class="keep">
+    <tr><th>Service</th><th>Port</th><th>Owner / package</th><th>Purpose</th></tr>
+    <tr><td>NIO chat server (default)</td><td>TCP 5000</td><td>M4 <code>com.lanlink.nio</code></td><td>Chat, typing, roster, receipts; JOIN requires a token</td></tr>
+    <tr><td>UDP heartbeat / ping</td><td>UDP 5001</td><td>M2 <code>com.lanlink.udp</code></td><td>Presence (away after 10 s), RTT, sequence-gap loss counters</td></tr>
+    <tr><td>TCP file service</td><td>TCP 5002</td><td>M3 <code>com.lanlink.transfer</code></td><td>File/image transfer, pool of 4, SHA-256, 20 MB limit</td></tr>
+    <tr><td>Multicast group</td><td>230.0.0.50:5003</td><td>M2 <code>com.lanlink.udp</code></td><td>Server discovery every 2 s, admin LAN announcements</td></tr>
+    <tr><td>TLS auth service</td><td>TCP 5443</td><td>M5 <code>com.lanlink.security</code></td><td>Register / login, issues session tokens</td></tr>
+  </table>
+  <p class="note">M1 (<code>com.lanlink.tcp</code>) adds receipts and timeouts on the chat connection. The comparison modes <code>server tcp</code> (thread per client) and <code>server tls</code> (full-TLS chat) run chat and UDP only.</p>
+
+  <div class="flow keep">
+    <div class="h">Step (client)</div><div class="h">Network</div><div class="h">Server component</div>
+    <div>1 Discover</div><div>UDP multicast 230.0.0.50:5003</div><div><code>MulticastAnnouncer</code> sends <code>ANNOUNCE</code> every 2 s <span class="tag">M2</span></div>
+    <div>2 Log in</div><div>TCP 5443 + TLS 1.3</div><div><code>AuthServer</code>: salted hash check, replay guard, token issued <span class="tag">M5</span></div>
+    <div>3 Join</div><div>TCP 5000 (JOIN name token)</div><div><code>NioChatServer</code>: one selector thread validates the token <span class="tag">M4</span></div>
+    <div>4 Chat</div><div>TCP 5000</div><div>CHAT, DELIVERED (✓), READ (✓✓), TCP_PING <span class="tag">M1</span></div>
+    <div>5 Files</div><div>TCP 5002</div><div><code>FileTransferServer</code>: pool of 4, FILE_OFFER over chat <span class="tag">M3</span></div>
+    <div>6 Throughout</div><div>UDP 5001</div><div>HEARTBEAT seq / PING → ACK counters, PONG, away status <span class="tag">M2</span></div>
+  </div>
+
+  <h3>Protocol details</h3>
+  <p>TCP services use a four-byte big-endian length prefix and a UTF-8 frame of at most 64 KiB. Fields are tab-separated, and user text (names, messages, file names) is Base64URL. UDP and multicast carry one frame per datagram; file bytes follow their header raw on the file connection. Every frame type is defined in one documented class, <code>protocol/Frames.java</code>. The server issues UUIDs for sessions and messages and routes by session ID, never by display name. Only the selector thread touches NIO peers; the file service and the multicast admin check hand work to it through a task queue and <code>selector.wakeup()</code>.</p>
+</section>
+
+<section>
+  <h2 style="margin-top:14pt">3. Network Programming Concepts</h2>
+  <h3>TCP reliability (M1)</h3>
+  <p>TCP provides an ordered, reliable byte stream; the length prefix restores message boundaries. The sender receives <code>DELIVERED</code> once every recipient copy has been completely written to that recipient's socket. In NIO this is tracked across partial writes. Recipients send <code>READ</code> when the message is on screen in a focused window, and the server forwards it only from real recipients. Clients connect with a 5 s timeout and read with <code>setSoTimeout(10 s)</code>; a silent period triggers a <code>TCP_PING</code> probe, and a second one ends the connection. <code>ConnectException</code>, <code>SocketTimeoutException</code>, <code>UnknownHostException</code> and TLS failures become clear messages.</p>
+  <h3>UDP and multicast (M2)</h3>
+  <p>Every 2 s the client sends a heartbeat with a sequence number, plus a ping. The server accepts them only from the IP of the matching TCP session. Gaps in the sequence reveal lost datagrams, and late arrivals count as out-of-order; the counters return in <code>HEARTBEAT_ACK</code> and appear in the client. After 10 s without a heartbeat the user is shown as away, while TCP chat keeps working. A <code>MulticastSocket</code> (TTL 1) announces the server to group 230.0.0.50:5003 on every active interface, and admin announcements use the same group. A demo flag simulates 20% heartbeat loss.</p>
+  <h3>Multithreading and synchronization (M3)</h3>
+  <p>The file service submits each connection as a <code>Callable&lt;TransferResult&gt;</code> to <code>Executors.newFixedThreadPool(4)</code> through an <code>ExecutorCompletionService</code>; a 5th simultaneous upload waits in the queue. Uploads arrive in 64 KiB chunks while a SHA-256 digest is computed and compared, and the receiver verifies it again. A <code>synchronized</code> <code>TransferRegistry</code> keeps active and completed transfers and a total-bytes counter. A demo flag switches the counter to an unsynchronized read-modify-write and shows lost updates. The client runs transfers on its own <code>ExecutorService</code> and polls each <code>Future</code> from a Swing timer.</p>
+  <h3>Java NIO (M4)</h3>
+  <p>The default chat server uses one <code>Selector</code> over non-blocking channels with <code>OP_ACCEPT</code>, <code>OP_READ</code> and <code>OP_WRITE</code>. Per-peer input buffers reassemble partial frames, and output queues hold partially written buffers. Roster updates are batched every 500 ms. A monitor prints the JVM thread count every 5 s. With 200 LoadBot connections the NIO server ran with 9 JVM threads, against 210 for the thread-per-client server.</p>
+  <h3>TLS security (M5)</h3>
+  <p>The login service uses <code>SSLServerSocket</code> with a PKCS12 key store (TLS 1.3/1.2). Clients trust only the project trust store and verify the hostname against the certificate SAN; a script option adds the server's LAN IP. Passwords are stored as a 16-byte <code>SecureRandom</code> salt plus SHA-256. A login returns a 256-bit token that expires after 2 h and is bound to the client IP, and the NIO server refuses a JOIN without one. Each LOGIN carries a nonce and a timestamp: reused nonces and timestamps outside 120 s are rejected as replays. Only tokens with the ADMIN role may send multicast announcements.</p>
+  <h3>Addressing and ports</h3>
+  <p><code>InetAddress</code> resolves the typed host once, and that address is used for every service. The UDP and file ports follow the chat port (+1, +2). The servers bind to all interfaces, and clients find the server laptop's LAN IP by multicast or type it manually.</p>
+
+  <div class="together">
+  <h2 style="margin-top:14pt">4. Member Responsibilities</h2>
+  <table>
+    <tr><th style="width:17%">Member</th><th style="width:15%">Concept</th><th style="width:36%">Packages / classes</th><th>Java APIs used</th></tr>
+    <tr><td>M1 &lt;M1 NAME&gt;<br>234099V</td><td>TCP reliability</td><td><code>com.lanlink.tcp</code>: ReceiptTracker, ReceiptBook, FrameReader, ConnectionErrors; delivery tracking in NioChatServer</td><td>Socket, ServerSocket, setSoTimeout, SocketTimeoutException, ConnectException, UnknownHostException</td></tr>
+    <tr><td>M2 &lt;M2 NAME&gt;<br>234092T</td><td>UDP and multicast</td><td><code>com.lanlink.udp</code>: UdpHeartbeatServer, HeartbeatMonitor, MulticastAnnouncer, DiscoveryListener, Announcement, LanNotice</td><td>DatagramSocket, DatagramPacket, MulticastSocket, joinGroup, NetworkInterface, InetAddress</td></tr>
+    <tr><td>M3 &lt;M3 NAME&gt;<br>234145K</td><td>Multithreading and synchronization</td><td><code>com.lanlink.transfer</code>: FileTransferServer, FileTransferClient, TransferRegistry, TransferResult, Checksums, TransferWindow</td><td>ExecutorService, Callable, Future, ExecutorCompletionService, synchronized, MessageDigest</td></tr>
+    <tr><td>M4 &lt;M4 NAME&gt;<br>234014J</td><td>Java NIO</td><td><code>com.lanlink.nio</code>: NioChatServer, NioPeer, FrameDecoder, Delivery, LoadBot, ServerMonitor</td><td>Selector, SelectionKey, ServerSocketChannel, SocketChannel, ByteBuffer</td></tr>
+    <tr><td>M5 &lt;M5 NAME&gt;<br>234041M</td><td>TLS security</td><td><code>com.lanlink.security</code>: AuthServer, AuthClient, TlsContexts, PasswordHasher, UserStore, TokenStore, ReplayGuard</td><td>SSLServerSocket, SSLSocket, SSLContext, KeyStore, KeyManagerFactory, TrustManagerFactory, MessageDigest, SecureRandom</td></tr>
+  </table>
+  <p class="note">Shared integration: SynqServer, Sessions, Frames, and the Swing ChatClient. Beyond the lecture slides: MulticastSocket, salted hashing, session tokens, nonce/timestamp replay protection, ExecutorCompletionService.</p>
+  </div>
+</section>
+
+<section>
+  <h2 style="margin-top:14pt">5. Features and Testing</h2>
+  <p>Implemented features:</p>
+  <ul>
+    <li>The Swing client, with multicast discovery and TLS sign-in / account creation.</li>
+    <li>Private, multi-recipient and broadcast messaging with typing indicators and ✓ / ✓✓ receipts.</li>
+    <li>Friendly connection errors and read timeouts.</li>
+    <li>UDP RTT, loss counters and away status.</li>
+    <li>Admin-only LAN announcements.</li>
+    <li>File transfer up to 20 MB with SHA-256 verification and a progress window.</li>
+    <li>A LoadBot and a thread monitor for the NIO comparison, and a replay-attack demonstration command.</li>
+    <li>Client history: in memory, bounded to 500 messages per session.</li>
+  </ul>
+  <h3>Automated tests</h3>
+  <p>The Maven suite has <b>47 tests</b>. The latest <code>mvn clean package</code> run (28 November 2026) passed all 47.</p>
+  <table class="keep">
+    <tr><th>Area</th><th>Tests</th><th>Coverage</th></tr>
+    <tr><td>Existing core</td><td>16</td><td>Framing and Unicode, history, classic/NIO routing and typing, five concurrent clients, UDP request/reply, TLS trust</td></tr>
+    <tr><td>M1 TCP</td><td>6</td><td>DELIVERED/READ in NIO and classic modes, timeout-tolerant framing, error messages</td></tr>
+    <tr><td>M2 UDP</td><td>8</td><td>Announcement parsing, sequence gaps / late / away logic, ACK counters over UDP, multicast delivery</td></tr>
+    <tr><td>M3 Threads</td><td>4</td><td>SHA-256, exact synchronized total from 4 workers, end-to-end upload / offer / download and refusals</td></tr>
+    <tr><td>M4 NIO</td><td>6</td><td>Frames in 1-byte fragments, JOIN with or without a valid token</td></tr>
+    <tr><td>M5 TLS</td><td>7</td><td>Salted hashing, replay guard, register/login/replay/roles over real TLS</td></tr>
+  </table>
+  <h3>Live loopback checks</h3>
+  <ul>
+    <li>LoadBot with 200 clients: the NIO server ran with 9 JVM threads, the thread-per-client server with 210.</li>
+    <li>Five 15 MB uploads at once: the 5th waited for a free worker, and all checksums verified.</li>
+    <li>With the unsynchronized counter, only 31 of 78 MB were counted; the synchronized version was exact.</li>
+    <li>A replayed LOGIN and a stale LOGIN were both rejected and logged.</li>
+  </ul>
+  <h3>Limitations and future work</h3>
+  <ul>
+    <li><b>Chat port not encrypted.</b> The default chat port is plaintext so it can be contrasted with TLS; the IP-bound, expiring token limits misuse of a sniffed token, and <code>server tls</code> provides encrypted chat. TLS on the NIO port (<code>SSLEngine</code>) is future work.</li>
+    <li><b>Password hashing.</b> Salted SHA-256 is fast; a production system would use PBKDF2, bcrypt or Argon2.</li>
+    <li><b>Not implemented:</b> automatic reconnect, rooms, server-side history, voice and offline file delivery.</li>
+    <li><b>Not yet verified:</b> multi-device operation (two laptops on a hotspot) still has to be rehearsed on the actual devices.</li>
+  </ul>
+  <div class="together">
+  <h3>Conclusion</h3>
+  <p>SYNQ now combines TCP reliability, UDP and multicast, a thread pool with synchronized shared state, a single-threaded NIO server and a TLS login service in one application where each part has a visible job. The NIO and thread-per-client servers can be compared directly under the same load.</p>
+  <h3>Run the application</h3>
+  <p>Generate certificates with <code>scripts/generate-dev-certificates.ps1</code>, prepare a terminal with <code>. .\scripts\demo-env.ps1</code>, start the server with <code>mvn exec:java "-Dexec.args=server" "-Dsynq.admins=admin"</code> and each client with <code>mvn exec:java</code>. The five-member demo guide in <code>docs/</code> lists the exact steps.</p>
+  </div>
+</section>
+</body>
+</html>
