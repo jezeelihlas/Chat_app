@@ -37,6 +37,8 @@ final class NioPeer {
     /** Authenticated account behind the session token (M5). */
     String username;
     Role role = Role.USER;
+    /** M2: no UDP heartbeat for 10 s. */
+    boolean away;
 
     NioPeer(SocketChannel channel, InetAddress address) {
         this.channel = channel;
