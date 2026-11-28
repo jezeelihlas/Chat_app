@@ -23,3 +23,6 @@ desktop.ini
 synq-users.db
 synq-downloads/
 demo-files/
+
+# Personal Claude Code settings (local only, never committed)
+.claude/settings.local.json
