@@ -1,71 +1,117 @@
 ﻿# SYNQ
 
-SYNQ is a Java 17+ Swing LAN messenger with framed TCP chat, server-issued session IDs, recipient-selective delivery, typing indicators, and bounded client-side session history. It also demonstrates UDP heartbeat acknowledgements and RTT pings, multithreaded classic/TLS servers, a selector-based NIO server, IP addressing, and validated TLS. No database is used.
+SYNQ is a Java 17+ Swing LAN messenger built for the IN23-S5-IN3111 Network Programming module (Group 38). It is one integrated application in which every networking concept has a real job:
+
+| Service | Port | Concept (member) | Package |
+| --- | --- | --- | --- |
+| NIO chat server (default) | TCP 5000 | Java NIO (M4); receipts and timeouts (M1) | `com.lanlink.nio`, `com.lanlink.tcp` |
+| UDP heartbeat / ping | UDP 5001 | UDP: presence, RTT, loss statistics (M2) | `com.lanlink.udp` |
+| TCP file service | TCP 5002 | Multithreading: pool of 4, Callable/Future, synchronized registry (M3) | `com.lanlink.transfer` |
+| Multicast group | UDP 230.0.0.50:5003 | Multicast: discovery and LAN announcements (M2) | `com.lanlink.udp` |
+| TLS auth service | TCP 5443 | TLS: login, salted hashes, tokens, replay guard (M5) | `com.lanlink.security` |
+
+**Client flow:**
+1. The client discovers the server by multicast.
+2. It logs in over TLS and receives a session token.
+3. It joins the NIO chat with that token.
+4. It chats, with ✓ / ✓✓ receipts.
+5. It sends files over 5002.
+6. UDP heartbeats and pings run throughout.
+
+The JDK networking APIs (`java.net`, `java.nio`, `javax.net.ssl`, `java.security`, `java.util.concurrent`) do all the networking, with no external libraries. The server keeps no chat database; accounts are salted hashes in a local file.
 
 ## Requirements
-Install JDK 17 or 21, Apache Maven, and the VS Code Extension Pack for Java. Check `java -version` and `mvn -version` in a fresh terminal.
+
+JDK 17 or 21 and Apache Maven. Check with `java -version` and `mvn -version`. In PowerShell you can dot-source `scripts/demo-env.ps1` to find Maven and set the TLS password for the current terminal:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+. .\scripts\demo-env.ps1        # sets $mvn and asks once for the certificate password
+```
 
 ## Build and test
-From the project folder:
 
 ```powershell
-mvn clean test
-mvn clean package
+& $mvn clean package             # 47 tests
 ```
 
-Tests cover framing, Unicode, history ordering/deduplication/bounds, five-client concurrency, private/group/broadcast routing, typing, UDP request/reply and RTT, and TLS trust rejection. See [NETWORK_VERIFICATION.md](docs/NETWORK_VERIFICATION.md) for the latest recorded results and coverage limits.
+See [NETWORK_VERIFICATION.md](docs/NETWORK_VERIFICATION.md) for what the tests and the live loopback checks cover.
 
-## Run locally
-Run the server in one terminal and leave it open:
+## Run
 
-```powershell
-mvn exec:java "-Dexec.args=server tcp 5000"
-```
+1. Create the development certificates once. Keep `server.p12` private; `client-truststore.p12` goes to every client.
+   ```powershell
+   .\scripts\generate-dev-certificates.ps1                  # localhost only
+   .\scripts\generate-dev-certificates.ps1 -LanIp 172.20.10.4 -Force   # also the server's LAN IP
+   ```
+2. Start the integrated server and leave it open. It needs `SYNQ_TLS_STOREPASS`, which `demo-env.ps1` sets.
+   ```powershell
+   & $mvn exec:java "-Dexec.args=server" "-Dsynq.admins=admin"
+   ```
+3. Start a client in another terminal. It needs `SYNQ_TLS_TRUSTPASS` and `client-truststore.p12` in the working folder.
+   ```powershell
+   & $mvn exec:java
+   ```
+   Pick the server under **Servers on this LAN**, or type its address. Enter a username and a password of at least 6 characters, then press **Create account** the first time and **Log in** afterwards.
 
-Run one client in a second terminal:
-
-```powershell
-mvn exec:java
-```
-
-Connect using `127.0.0.1`, port `5000`. Open the client command in four additional terminals to demonstrate five clients. To stop the server, press Ctrl+C in its terminal.
-
-If the VS Code terminal cannot find Java or Maven, set the paths for that terminal first:
-
-```powershell
-$env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot'
-$env:Path = "$env:JAVA_HOME\bin;$env:USERPROFILE\tools\apache-maven-3.10.1\bin;$env:Path"
-```
+To stop the server, press Ctrl+C. Accounts are kept in `synq-users.db`; received files go to `synq-downloads/<user>/`.
 
 ## Server modes
-Only run one server mode on a port at a time. Stop the active server with Ctrl+C first.
 
-```powershell
-mvn exec:java "-Dexec.args=server nio 5000"
-mvn exec:java "-Dexec.args=server tls 5000" "-Dlanlink.keystore=server.p12"
-```
+| Command | What runs |
+| --- | --- |
+| `server` or `server nio` | Integrated: TLS login, NIO chat, UDP, multicast, files |
+| `server tcp` | Comparison: classic thread-per-client chat + UDP, no login (use `client --mode=tcp`) |
+| `server tls` | Comparison: full-TLS chat + UDP, no login (use `client --mode=tls`) |
+| `loadbot 200` | 200 bot connections from one selector thread (M4 demo) |
+| `replay-demo` | Sends a captured LOGIN twice and an old one (M5 demo) |
 
-For TLS, set the certificate password in `SYNQ_TLS_STOREPASS` before starting the server. The client uses `SYNQ_TLS_TRUSTPASS` for its truststore password, plus JVM properties `-Dlanlink.client.mode=tls -Dlanlink.truststore=client-truststore.p12`. Generate local development key/trust stores using `scripts/generate-dev-certificates.ps1`; include the server LAN DNS name or IP in the certificate SAN when connecting from another device. The client validates the certificate and hostname through its truststore.
+Only one server can use a port at a time. Optional arguments are `server [mode] [port] [bindAddress]`.
+
+## Settings and demo flags (`-D…` on the Maven command line)
+
+| Property | Side | Default | Meaning |
+| --- | --- | --- | --- |
+| `synq.admins` | server | none | Comma-separated usernames with the ADMIN role (may send LAN announcements) |
+| `synq.auth.port` | both | 5443 | TLS login port |
+| `synq.users` | server | `synq-users.db` | Account file (salt + SHA-256 per user) |
+| `synq.multicast` | both | `230.0.0.50:5003` | Multicast group |
+| `lanlink.keystore` / `lanlink.truststore` | server / client | `server.p12` / `client-truststore.p12` | PKCS12 stores (passwords from `SYNQ_TLS_STOREPASS` / `SYNQ_TLS_TRUSTPASS`) |
+| `synq.demo.udploss` | client | 0 | Skip this % of UDP heartbeats (M2 loss demo; 100 = go away) |
+| `synq.demo.chunkDelayMs` | server | 0 | Slow the file reader per 64 KiB chunk so the 4-worker limit is visible (M3) |
+| `synq.demo.unsync` | server | false | Unsynchronized registry counter: race-condition demo (M3) |
+| `synq.demo.raceWindowMs` | server | 2 with unsync | Pause between read and write of the counter (widens the race window) |
+| `synq.monitor.seconds` | server | 5 | Interval of the `[monitor]` thread/client line (M4) |
+| `synq.readTimeoutMs` | client | 10000 | Chat read timeout before the `TCP_PING` probe (M1) |
 
 ## Connect across a LAN
-On the server laptop, find its address with `ipconfig`. Enter that LAN IP in the client's server address field. Permit TCP port 5000 and UDP port 5001 through the server laptop's firewall. Internet access is not required.
 
-The client remembers the last name, server address, and port. If the connection drops, it returns to the connection screen so the user can connect again. It does not reconnect automatically; a new connection receives a new session ID.
+Put both laptops on the same phone hotspot. Allow TCP 5000, 5002 and 5443, and UDP 5001 and 5003, through Windows Firewall. Create the certificate with the server's LAN IP and sync both clocks. The exact commands are in the "Two laptops" section of [FIVE_MEMBER_DEMO_GUIDE.md](docs/FIVE_MEMBER_DEMO_GUIDE.md). Campus Wi-Fi often blocks multicast; typing the server IP always works.
 
-## Recipient selection, typing, and history
-The roster uses checkboxes for specific recipients; select one or several people for a private/group message. Select **Everyone** for a broadcast. The message composer shows its current scope.
+## Features
 
-The client includes dark and light appearance themes. Switch themes from the connection screen or open **Settings** while connected; the selected theme is saved on this computer. The chat window uses a slim icon navigation rail, a searchable conversation list with circular online avatars and message previews, custom message bubbles, a centered empty state, and a compact details panel that hides on narrower windows. Selective multi-recipient messaging is available from the Contacts or New Message controls. The rounded composer supports multiline text: Enter sends and Shift+Enter inserts a line break. Image/file, voice, and room controls identify themselves as unavailable because the current server protocol does not support those features.
+- Private, multi-recipient and broadcast chat, routed by server-issued session UUIDs. Typing indicators. Bounded in-memory client history (500 messages, cleared on disconnect). Dark and light themes.
+- Message receipts: • sent, ✓ delivered (written to every recipient's socket), ✓✓ read by every recipient.
+- Clear connection errors (refused, timed out, unknown host, TLS failure, reset). A 10 s read timeout with a `TCP_PING` probe.
+- UDP RTT, the server's loss counters (missed / late) shown in the client, and away status after 10 s without heartbeats.
+- Multicast server discovery and admin-only LAN announcements.
+- TLS login with registration, salted SHA-256 hashes, 2 h IP-bound tokens, and nonce + timestamp replay protection (120 s window).
+- File and image transfer to one user: up to 20 MB, 4 server workers, SHA-256 verified by the server and the receiver, with a progress window.
 
-Typing events travel over the existing TCP, NIO, or TLS connection only to the selected recipients. The client sends one start event while typing, refreshes the inactivity timer on keystrokes, and sends stop after two seconds idle, on send, or when the selection changes. The server also expires stale typing state and clears it when a sender disconnects.
+## Not implemented
 
-Each client stores up to 500 delivered messages in memory for its current connection. No history is uploaded, requested from the server, or saved to disk. Messages are ordered by server timestamp and filtered using stable session IDs: one-to-one history uses the two participants; a group history uses the sender plus the exact recipient set; **Everyone** shows broadcasts. Closing or disconnecting clears the local session history.
+- Automatic reconnect: after a drop, the user logs in again.
+- Rooms and server-side history.
+- Voice.
+- Offline file delivery.
+- TLS on the NIO chat port: the default chat port is plaintext; `server tls` is the encrypted-chat comparison mode.
 
-## Protocol and networking concepts
-TCP/NIO/TLS messages use a four-byte big-endian UTF-8 length prefix, capped at 64 KiB. Protocol fields use Base64URL where they contain display text. Each accepted session receives a server-generated UUID; recipient routing, history scope, and typing state use these IDs, while names are only for display. Chat message IDs and timestamps are generated by the server. `TYPING_START` and `TYPING_STOP` frames carry selected user IDs. UDP sends heartbeat and ping requests to TCP port + 1 and measures response time. UDP expiry does not currently update roster presence. Server acknowledgements indicate queued/accepted messages, not delivery/read receipts.
+## Documentation
 
-Rooms, server-side persistence, delivered/read receipts, file/image/voice transfer, and automatic reconnect are not implemented. See [FIVE_MEMBER_DEMO_GUIDE.md](docs/FIVE_MEMBER_DEMO_GUIDE.md) for a five-member module presentation plan.
-
-Localhost (`127.0.0.1`) refers to the same computer. A LAN IP identifies the server on its local Wi-Fi/Ethernet network. A port identifies the server process endpoint, and `InetAddress` resolves host names and addresses.
-
-See [ARCHITECTURE.md](docs/ARCHITECTURE.md), [NETWORK_CONCEPTS.md](docs/NETWORK_CONCEPTS.md), [MEMBER_RESPONSIBILITIES.md](docs/MEMBER_RESPONSIBILITIES.md), and [DEMO_GUIDE.md](docs/DEMO_GUIDE.md).
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md): diagram, ports, threads, frames
+- [NETWORK_CONCEPTS.md](docs/NETWORK_CONCEPTS.md): each concept and how SYNQ uses it
+- [MEMBER_RESPONSIBILITIES.md](docs/MEMBER_RESPONSIBILITIES.md): member, concept, classes, Java APIs, viva points
+- [FIVE_MEMBER_DEMO_GUIDE.md](docs/FIVE_MEMBER_DEMO_GUIDE.md): 2-minute demo per member, two-laptop setup, beyond the slides
+- [DEMO_GUIDE.md](docs/DEMO_GUIDE.md): full rehearsal checklist
+- [NETWORK_VERIFICATION.md](docs/NETWORK_VERIFICATION.md): test and live-check results
+- All frame types: `src/main/java/com/lanlink/protocol/Frames.java`
