@@ -7,6 +7,8 @@ import com.lanlink.security.TlsContexts;
 import com.lanlink.security.TokenStore;
 import com.lanlink.security.UserStore;
 
+import com.lanlink.transfer.FileTransferServer;
+import com.lanlink.transfer.TransferRegistry;
 import com.lanlink.udp.HeartbeatMonitor;
 import com.lanlink.udp.MulticastAnnouncer;
 
@@ -26,6 +28,7 @@ import java.util.stream.Collectors;
  *   NIO chat (5000, M4) -> JOIN must carry a token
  *   UDP heartbeat/ping (5001, M2)
  *   multicast discovery + LAN announcements (230.0.0.50:5003, M2)
+ *   TCP file service (5002, M3)
  * Settings: -Dsynq.auth.port, -Dsynq.users (account file), -Dsynq.admins=name1,name2,
  *           -Dsynq.multicast=group:port, -Dsynq.server.name.
  */
@@ -74,10 +77,16 @@ public final class SynqServer {
         Log.info(String.format("  %-26s %s", "UDP heartbeat/ping (M2)", "UDP " + (chatPort + 1) + "  away after " + HeartbeatMonitor.AWAY_AFTER_MILLIS / 1000 + " s without heartbeat"));
         Log.info(String.format("  %-26s %s", "Multicast (M2)", announcer == null ? "disabled"
                 : group.getAddress().getHostAddress() + ":" + group.getPort() + "  ANNOUNCE every 2 s, TTL 1"));
+        TransferRegistry registry = TransferRegistry.fromSettings();
+        long chunkDelay = Long.getLong("synq.demo.chunkDelayMs", 0);
+        FileTransferServer files = FileTransferServer.start(bindHost, filePort, tokens, registry, chunkDelay);
+        Log.info(String.format("  %-26s %s", "File service (M3)", "TCP " + filePort + "  pool of 4 workers, max 20 MB, SHA-256 verified"
+                + (registry.unsynchronizedDemo() ? "  [DEMO: registry UNSYNCHRONIZED]" : "") + (chunkDelay > 0 ? "  [DEMO: " + chunkDelay + " ms per 64 KiB chunk]" : "")));
         try {
             chat.run(); // blocks until the server is stopped
         } finally {
             auth.close();
+            files.close();
             if (announcer != null) announcer.close();
         }
     }

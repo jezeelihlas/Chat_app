@@ -30,6 +30,7 @@ package com.lanlink.protocol;
  *   S→C TYPING_STOP     senderId
  *   C→S LEAVE
  *   S→C ERROR           text
+ *   S→C FILE_OFFER      transferId senderId senderName fileName size sha256   a file is waiting on the file service (M3)
  *
  * TLS AUTH SERVICE (TCP 5443, every frame encrypted by TLS; one request per connection) (M5)
  *   C→S REGISTER        username password
@@ -37,6 +38,15 @@ package com.lanlink.protocol;
  *   C→S LOGIN           username password nonce timestampMillis
  *   S→C LOGIN_OK        token expiresAtMillis role(USER|ADMIN) username
  *   S→C AUTH_ERROR      reason                        wrong password, replayed nonce, stale timestamp...
+ *
+ * FILE SERVICE (TCP chat port + 2 = 5002; pool of 4 worker threads; one transfer per connection) (M3)
+ *   C→S UPLOAD          token senderSessionId recipientSessionId fileName size sha256
+ *   S→C UPLOAD_READY    transferId                    a worker picked the job; client streams `size` raw bytes
+ *   S→C UPLOAD_OK       transferId sha256             server recomputed SHA-256 and it matched
+ *   S→C UPLOAD_FAILED   reason                        too large (> 20 MB), bad token, recipient offline, checksum mismatch
+ *   C→S DOWNLOAD        token transferId
+ *   S→C FILE            transferId fileName size sha256   followed by `size` raw bytes; receiver verifies SHA-256
+ *   S→C DOWNLOAD_FAILED reason
  *
  * UDP HEARTBEAT / PING (chat port + 1)
  *   C→S HEARTBEAT       sessionId seq             seq = 1, 2, 3... per session (M2)
@@ -72,4 +82,14 @@ public final class Frames {
     public static final String ANNOUNCE_REQUEST = "ANNOUNCE_REQUEST";
     public static final String HEARTBEAT = "HEARTBEAT";
     public static final String HEARTBEAT_ACK = "HEARTBEAT_ACK";
+
+    // M3 – file service
+    public static final String UPLOAD = "UPLOAD";
+    public static final String UPLOAD_READY = "UPLOAD_READY";
+    public static final String UPLOAD_OK = "UPLOAD_OK";
+    public static final String UPLOAD_FAILED = "UPLOAD_FAILED";
+    public static final String DOWNLOAD = "DOWNLOAD";
+    public static final String FILE = "FILE";
+    public static final String DOWNLOAD_FAILED = "DOWNLOAD_FAILED";
+    public static final String FILE_OFFER = "FILE_OFFER";
 }
