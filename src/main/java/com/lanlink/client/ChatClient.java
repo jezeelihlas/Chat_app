@@ -11,6 +11,8 @@ import com.lanlink.security.UserStore;
 import com.lanlink.tcp.ConnectionErrors;
 import com.lanlink.tcp.FrameReader;
 import com.lanlink.tcp.ReceiptBook;
+import com.lanlink.transfer.FileTransferClient;
+import com.lanlink.transfer.TransferWindow;
 import com.lanlink.udp.Announcement;
 import com.lanlink.udp.DiscoveryListener;
 import com.lanlink.udp.LanNotice;
@@ -25,6 +27,7 @@ import java.awt.event.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.List;
@@ -64,6 +67,8 @@ public final class ChatClient {
     private Announcement selectedServer;
     private JPanel lanBanner;
     private JLabel lanBannerText;
+    private FileTransferClient transferClient;
+    private TransferWindow transferWindow;
     private final Map<String, JCheckBox> recipientChecks = new LinkedHashMap<>();
     private final Map<String, String> knownUsers = new LinkedHashMap<>();
     private final Set<String> chosenRecipientIds = new LinkedHashSet<>();
@@ -230,7 +235,11 @@ public final class ChatClient {
                     sessionRole = result.role(); sessionToken = result.token();
                     connectedHost = address; connectedPort = tcpPort;
                     if (!negotiatedTlsVersion.isEmpty()) System.out.println("TLS client negotiated protocol=" + negotiatedTlsVersion + " cipher=" + negotiatedTlsCipher);
-                    if (sessionToken != null) System.out.println("Logged in over TLS as " + currentUser + " role=" + sessionRole + "; joined NIO chat with session token");
+                    if (sessionToken != null) {
+                        System.out.println("Logged in over TLS as " + currentUser + " role=" + sessionRole + "; joined NIO chat with session token");
+                        int filePort = selectedServer != null && selectedServer.ip().equals(result.address().getHostAddress()) && selectedServer.chatPort() == tcpPort ? selectedServer.filePort() : tcpPort + 2;
+                        transferClient = new FileTransferClient(result.address(), filePort, sessionToken, selfId, Path.of("synq-downloads", currentUser));
+                    }
                     writer = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "synq-writer"); t.setDaemon(true); return t; });
                     connected = true; showChat(mode.equals("tls"));
                     Thread reader = new Thread(ChatClient.this::readLoop, "synq-reader"); reader.setDaemon(true); reader.start(); startHeartbeat(tcpPort);
@@ -497,7 +506,8 @@ public final class ChatClient {
         input = new JTextArea(1, 30); input.setLineWrap(true); input.setWrapStyleWord(true); input.setBackground(SURFACE); input.setForeground(FG); input.setCaretColor(FG); input.setFont(new Font("Segoe UI", Font.PLAIN, 13)); input.setBorder(new EmptyBorder(11, 8, 11, 8)); input.setToolTipText("Enter to send · Shift+Enter for a new line");
         JScrollPane inputScroll = new JScrollPane(input); inputScroll.setBorder(null); inputScroll.setOpaque(false); inputScroll.getViewport().setOpaque(false); inputScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER); inputScroll.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER); inputScroll.setPreferredSize(new Dimension(100, 46));
         JPanel composeSurface = new RoundedPanel(SURFACE, 20); composeSurface.setLayout(new BorderLayout(8, 0)); composeSurface.setBorder(new EmptyBorder(3, 12, 3, 8));
-        JButton attach = iconButton("attach", "Attachments unavailable with the current server protocol"); attach.setEnabled(false);
+        JButton attach = iconButton("attach", "Attachments need the integrated server (default `server` mode)"); attach.setEnabled(transferClient != null);
+        if (transferClient != null) { attach.setToolTipText("Send files (max 20 MB each) to the selected person over the TCP file service, port " + transferClient.port()); attach.addActionListener(e -> chooseFilesToSend()); }
         JButton emoji = iconButton("emoji", "Insert an emoji"); emoji.addActionListener(e -> showEmojiPicker(emoji));
         JButton voice = iconButton("mic", "Voice messages unavailable with the current server protocol"); voice.setEnabled(false);
         JButton send = new SendButton(); send.setToolTipText("Send message");
@@ -565,6 +575,7 @@ public final class ChatClient {
                         case Frames.DELIVERED -> { receipts.delivered(fields[1], Integer.parseInt(fields[2])); renderHistory(true); }
                         case Frames.READ -> { if (fields.length > 2) { receipts.read(fields[1], fields[2]); renderHistory(true); } }
                         case Frames.TCP_PONG -> System.out.println("TCP_PONG received: connection is alive");
+                        case Frames.FILE_OFFER -> receiveFileOffer(fields);
                         case "HEARTBEAT_ACK" -> { }
                         case "ERROR" -> {
                             String error = Protocol.dec(fields[1]); addNotice("Error: " + error);
@@ -586,6 +597,36 @@ public final class ChatClient {
                 }
             });
         }
+    }
+
+    // ---------- M3: file transfers (Callable + Future on the client's own ExecutorService) ----------
+
+    private void chooseFilesToSend() {
+        Set<String> selected = selectedRecipientIds();
+        if (transferClient == null) return;
+        if (everyone.isSelected() || selected.size() != 1) { JOptionPane.showMessageDialog(frame, "Select exactly one person in the sidebar to send files to.", "Send files", JOptionPane.INFORMATION_MESSAGE); return; }
+        String recipientId = selected.iterator().next(), recipientName = knownUsers.getOrDefault(recipientId, "recipient");
+        JFileChooser chooser = new JFileChooser(); chooser.setMultiSelectionEnabled(true); chooser.setDialogTitle("Send files to " + recipientName + " (max 20 MB each)");
+        if (chooser.showOpenDialog(frame) != JFileChooser.APPROVE_OPTION) return;
+        List<String> refused = new ArrayList<>();
+        for (File file : chooser.getSelectedFiles()) {
+            try { transferWindow().track(transferClient.upload(file.toPath(), recipientId, recipientName)); } // returns at once; the upload runs on a pool thread
+            catch (IllegalArgumentException | IOException ex) { refused.add(ex.getMessage()); }
+        }
+        if (!refused.isEmpty()) JOptionPane.showMessageDialog(frame, String.join("\n", refused), "Not sent", JOptionPane.WARNING_MESSAGE);
+    }
+
+    private void receiveFileOffer(String[] fields) {
+        if (transferClient == null || fields.length != 7) return;
+        String transferId = fields[1], senderName = Protocol.dec(fields[3]), fileName = Protocol.dec(fields[4]), sha = fields[6];
+        long size = Long.parseLong(fields[5]);
+        addNotice(String.format("%s is sending you %s (%.1f MB) - downloading and checking SHA-256", senderName, fileName, size / 1048576.0));
+        transferWindow().track(transferClient.download(transferId, fileName, size, sha, senderName));
+    }
+
+    private TransferWindow transferWindow() {
+        if (transferWindow == null) transferWindow = new TransferWindow(frame, this::addNotice);
+        return transferWindow;
     }
 
     /** M1: tells the server which received messages are now on screen (READ receipt), once per message. */
@@ -809,7 +850,7 @@ public final class ChatClient {
         audienceDetails = new JLabel("To everyone"); audienceDetails.setForeground(FG); audienceDetails.setFont(new Font("Segoe UI", Font.PLAIN, 12)); audienceDetails.setAlignmentX(Component.LEFT_ALIGNMENT);
         JLabel networkSection = new JLabel("CONNECTION"); networkSection.setForeground(MUTED); networkSection.setFont(new Font("Segoe UI", Font.BOLD, 10)); networkSection.setAlignmentX(Component.LEFT_ALIGNMENT);
         JLabel mediaSection = new JLabel("SHARED MEDIA"); mediaSection.setForeground(MUTED); mediaSection.setFont(new Font("Segoe UI", Font.BOLD, 10)); mediaSection.setAlignmentX(Component.LEFT_ALIGNMENT);
-        JLabel noMedia = new JLabel("Media sharing is not supported yet"); noMedia.setForeground(MUTED); noMedia.setFont(new Font("Segoe UI", Font.PLAIN, 11)); noMedia.setAlignmentX(Component.LEFT_ALIGNMENT);
+        JLabel noMedia = new JLabel(transferClient != null ? "Files: paperclip button, max 20 MB" : "Files need the integrated server"); noMedia.setForeground(MUTED); noMedia.setFont(new Font("Segoe UI", Font.PLAIN, 11)); noMedia.setAlignmentX(Component.LEFT_ALIGNMENT);
         connectionInfo = new JLabel("Connected · " + (tls ? "TLS" : "TCP") + " · " + serverAddress.getHostAddress() + ":" + port.getText().trim()); connectionInfo.setForeground(FG); connectionInfo.setFont(new Font("Segoe UI", Font.PLAIN, 12)); connectionInfo.setAlignmentX(Component.LEFT_ALIGNMENT); connectionInfo.setVerticalAlignment(SwingConstants.TOP);
         content.add(section); content.add(Box.createVerticalStrut(24)); content.add(avatar); content.add(Box.createVerticalStrut(14)); content.add(detailName); content.add(Box.createVerticalStrut(5)); content.add(detailStatus); content.add(Box.createVerticalStrut(8)); content.add(detailAbout); content.add(Box.createVerticalStrut(22)); content.add(divider); content.add(Box.createVerticalStrut(20)); content.add(chatSection); content.add(Box.createVerticalStrut(9)); content.add(audienceDetails); content.add(Box.createVerticalStrut(24)); content.add(mediaSection); content.add(Box.createVerticalStrut(9)); content.add(noMedia); content.add(Box.createVerticalStrut(24)); content.add(networkSection); content.add(Box.createVerticalStrut(9)); content.add(connectionInfo); content.add(Box.createVerticalGlue());
         panel.add(content, BorderLayout.CENTER); renderDetails(); return panel;
@@ -854,6 +895,9 @@ public final class ChatClient {
         connected = false; localTyping = false;
         if (typingIdleTimer != null) typingIdleTimer.stop(); if (typingExpiryTimer != null) typingExpiryTimer.stop(); typingUsers.clear(); history.clear();
         receipts.clear(); readReceiptsSent.clear();
+        if (transferClient != null) { transferClient.close(); transferClient = null; }
+        if (transferWindow != null) { transferWindow.close(); transferWindow = null; }
+        sessionToken = null;
         if (writer != null) writer.shutdownNow();
         pendingUdpPings.clear(); try { if (heartbeat != null) heartbeat.close(); if (socket != null) socket.close(); } catch (IOException ignored) { }
         heartbeat = null; socket = null; in = null; out = null;

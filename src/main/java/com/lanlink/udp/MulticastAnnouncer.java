@@ -111,7 +111,7 @@ public final class MulticastAnnouncer implements AutoCloseable {
         List<Route> routes = new ArrayList<>();
         try {
             for (NetworkInterface nif : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                if (!nif.isUp() || !nif.supportsMulticast()) continue;
+                if (!nif.isUp() || !nif.supportsMulticast() || isVirtualMachineAdapter(nif)) continue;
                 for (InetAddress address : Collections.list(nif.getInetAddresses())) {
                     if (address instanceof Inet4Address) {
                         routes.add(new Route(nif, address.getHostAddress()));
@@ -123,6 +123,12 @@ public final class MulticastAnnouncer implements AutoCloseable {
             Log.warn("Cannot list network interfaces: " + ex.getMessage());
         }
         return routes;
+    }
+
+    /** VirtualBox / VMware / Hyper-V / WSL adapters only reach local VMs; announcing on them just confuses the server list. */
+    private static boolean isVirtualMachineAdapter(NetworkInterface nif) {
+        String name = (nif.getDisplayName() + " " + nif.getName()).toLowerCase(java.util.Locale.ROOT);
+        return name.contains("virtualbox") || name.contains("vmware") || name.contains("hyper-v") || name.contains("vethernet") || name.contains("wsl");
     }
 
     @Override public void close() {
