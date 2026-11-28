@@ -31,7 +31,9 @@ import java.util.concurrent.ThreadLocalRandom;
  * the load generator stays light while the server's monitor line shows how many threads the
  * server needs for the same clients.
  *
- * Usage: loadbot [count] [host] [chatPort] [--interval=seconds]
+ * Usage: loadbot [count] [host] [chatPort] [--interval=seconds] [--auth-port=5443] [--no-login]
+ * It logs in once over TLS (throwaway account) and every bot joins with that token as "account#N".
+ * If the login service is unreachable (`server tcp`), bots join without a token.
  */
 public final class LoadBot {
     private static final int OPEN_BATCH = 20;          // connections opened per ramp step

@@ -1,38 +1,59 @@
 # SYNQ network verification report
 
-**Scope:** code and automated loopback integration checks in this repository. These results do not claim a test across separate laptops or a production deployment.
+**Scope:** automated tests and loopback checks on one Windows 11 laptop (JDK 21, Maven 3.9), run on 28 November 2026 on branch `upgrade/np-assignment`. Nothing here claims a test across two laptops; see "Not yet verified".
 
-## Automated evidence
+## Automated tests
 
-The latest full Maven run (28 November 2026) executed **16 tests: 15 passed and 1 failed; 0 errors, 0 skipped**. Five history tests and four protocol tests passed. Six of seven server integration tests passed, including classic TCP, NIO five-client concurrency and UDP cases, and TLS trust behavior. The failing case is `nioRoutesTypingAndPrivateGroupAndBroadcastMessages`: its initial loopback connection was refused even though the NIO server logged that it was listening. The failure also reproduces when run by itself; it needs further investigation. TLS negotiated TLS 1.3 in the local integration run. Tests use loopback sockets and a temporary certificate.
+`mvn clean package` ran **47 tests: 47 passed, 0 failed, 0 errors, 0 skipped**. The 16 original tests still pass. Only the three NIO integration tests changed, so that they join with a session token (required by the NIO server now).
 
-| Area | Status | Evidence and limits |
-|---|---|---|
-| TCP framing and routing | PASS | Protocol tests cover partial stream chunks, multiple frames, Unicode and size validation. Classic integration tests cover selective/group/broadcast routing and invalid recipients. |
-| Multithreading | PASS | Five concurrent clients receive concurrent broadcasts without message corruption in classic and NIO integration checks. Classic/TLS worker threads and both server modes have a 256-client cap; the classic worker queue is bounded. |
-| Java NIO | PARTIAL | NIO five-client concurrency, UDP, fragmented reads, and message routing pass other integration scenarios. The dedicated NIO typing/selective-routing test currently fails at initial loopback connect. Partial output buffers are queued in code, but a forced partial-write condition is not deterministic in this suite. |
-| UDP heartbeat / RTT | PASS for request/reply; PARTIAL for presence | Heartbeat acknowledgement and ping/pong RTT are tested. The server now checks that UDP probes use a live TCP session ID and originate from that TCP session's IP. Simulated UDP loss leaves TCP chat operational. Heartbeat expiry does not update the online roster; TCP remains the source of online status. |
-| TLS | PASS for local behavior | Trusted TLS clients connect; untrusted TLS and plaintext clients are rejected. This was tested on loopback with an ephemeral test certificate. |
-| LAN across physical devices | NOT TESTED | Requires two devices on the same network and a firewall allowance for TCP port 5000 and UDP port 5001. |
-| Rooms, persistence, read receipts, media, reconnect | MISSING | No server/client protocol or implementation exists for these features. |
+| Area | Test class (tests) | What it proves |
+| --- | --- | --- |
+| Protocol | `ProtocolTest` (4) | Framing, Unicode, size limit, malformed UTF-8, partial and multiple frames |
+| History | `ChatHistoryTest` (5) | Bounded, deduplicated, ordered client history and participant filtering |
+| Transports | `ChatServerIntegrationTest` (7) | Classic and NIO routing and typing, five concurrent clients, UDP ping/heartbeat, TLS trust (trusted accepted; untrusted and plaintext rejected) |
+| M1 TCP | `ReceiptIntegrationTest` (2: nio, classic) | DELIVERED with the recipient count, READ forwarded once and only from real recipients, broadcast count, `TCP_PING` / `TCP_PONG` |
+| M1 TCP | `FrameReaderTest` (2) | Read timeouts inside and between frames keep the framing; EOF mid-frame is detected |
+| M1 TCP | `ConnectionErrorsTest` (2) | A real refused connection and the other exception types give friendly messages |
+| M2 UDP | `AnnouncementTest` (3) | ANNOUNCE and LAN_NOTICE round trip; malformed, hostname and out-of-range input rejected |
+| M2 UDP | `HeartbeatMonitorTest` (3) | Gaps → missed, late → out-of-order, duplicates, separate sessions, away after 10 s |
+| M2 UDP | `UdpMulticastIntegrationTest` (2) | `HEARTBEAT_ACK` counters over real UDP (seq 1, 2, 5, 3 → missed 2, then 1 + 1 late); multicast ANNOUNCE and LAN_NOTICE delivered through a real group, repeat dropped |
+| M3 threads | `ChecksumAndRegistryTest` (3) | SHA-256 test vector; synchronized registry exact with 4 workers × 20 000 updates; safe file names |
+| M3 threads | `FileTransferIntegrationTest` (1) | Upload → FILE_OFFER over NIO chat → download, byte-identical, SHA-256 on both sides; >20 MB refused by client and server; forged token and foreign session refused; corrupted upload rejected |
+| M4 NIO | `FrameDecoderTest` (3) | Frames delivered 1 byte at a time, several per read, partial tail kept, bad length rejected |
+| M4 NIO | `NioJoinTokenTest` (3) | JOIN with a valid token in 1-byte fragments accepted with the account name; no token, unknown, expired or foreign-IP token → ERROR + close |
+| M5 TLS | `PasswordHasherTest` (2) | Salt per user, equal passwords hash differently, account file never contains the password |
+| M5 TLS | `ReplayGuardTest` (4) | Nonce once only, 120 s window both ways, replay after the window fails on its timestamp, malformed nonces |
+| M5 TLS | `AuthServerTest` (1) | Register and login over real TLS, token accepted, wrong password, duplicate user, replayed and stale LOGIN refused, admin role, untrusted client rejected |
 
-## Rerun commands (PowerShell)
+## Live loopback checks (same day)
 
-From the project directory, using the installed Maven executable:
+These were run on the built classes, not just the unit tests:
+
+| Check | Result |
+| --- | --- |
+| LoadBot 200 → `server nio` (plain `java`, 3 s monitor) | `clients=200 jvmThreads=9`, 0 failures, about 50 chats/s |
+| LoadBot 200 → `server tcp` | `clients=200 jvmThreads=210` (one thread per client) |
+| Integrated `server` + LoadBot 50 with TLS login | LoadBot logged in once over TLS 1.3, 50 bots joined with the token; `jvmThreads=14` |
+| `replay-demo` against the integrated server | First LOGIN accepted; identical frame → "already used (replay)"; 180 s old timestamp → "older than 120 s"; server logged `replay rejected … REPLAYED_NONCE` / `STALE_TIMESTAMP` |
+| 5 × 15 MB uploads at once, `chunkDelayMs=10` | Server: `pool: 4/4 workers busy, 1 waiting in queue`. Four finished in about 3.8 s, the fifth (queued) in about 7.5 s; all SHA-256 verified; registry consistent |
+| Same with `-Dsynq.demo.unsync=true` | `registry.totalBytes=31,457,280 expected=78,643,200 -> LOST UPDATES` |
+| Control: synchronized with the same 2 ms race window | `78,643,200 = 78,643,200 -> consistent` (slower, because the lock serializes the pauses) |
+| Swing client start-up next to the integrated server | No exceptions; multicast discovery listed the server on the Wi-Fi and loopback addresses |
+
+Timings depend on the Windows timer, where `Thread.sleep(10)` takes about 15 ms.
+
+## Not yet verified
+
+- **Interactive GUI flows.** Clicking Log in or Create account, seeing ✓ → ✓✓, the announcement banner, and the transfer window were built and compiled, and the protocol under each is covered by the tests above. They were **not** clicked through by a person. Rehearse them with [DEMO_GUIDE.md](DEMO_GUIDE.md).
+- **Two laptops:** hotspot, firewall rules, LAN-IP certificate, multicast across devices.
+- **Wireshark capture** of 5443 against 5000.
+- **The read-timeout path** (server silently unreachable for 20 s) is covered by `FrameReaderTest` and the client code, but was not provoked live.
+
+## Rerun
 
 ```powershell
-& "$env:USERPROFILE\tools\apache-maven-3.10.1\bin\mvn.cmd" clean test
-& "$env:USERPROFILE\tools\apache-maven-3.10.1\bin\mvn.cmd" package
+. .\scripts\demo-env.ps1
+& $mvn clean package
 ```
 
-The full suite was run offline using a workspace copy of the existing Maven cache because the default Maven repository resolved to `C:\.m2\repository`, which was not writable, and network access was denied. The build compiled the updated sources. The complete suite still has the NIO case noted above. Cross-device LAN behavior has not been exercised in this run.
-
-## Manual LAN verification
-
-1. Build and test on the server laptop. Start one server mode and keep its terminal open.
-2. Run at least two clients on other devices using the server laptop's LAN IPv4 address.
-3. Check selective and broadcast messages, then check the server log for TCP connections and UDP heartbeat/ping activity.
-4. Temporarily block UDP 5001 to verify TCP chat continues. Restore the firewall rule afterward.
-5. For TLS, issue a certificate containing the server's LAN address in its SAN, install the issuer/certificate into the client truststore, and verify a trusted connection. Confirm an untrusted client is refused.
-
-Do not call manual LAN behavior verified until that test is performed on real devices.
+Surefire reports are written to `target/surefire-reports/`.
