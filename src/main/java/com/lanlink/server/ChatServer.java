@@ -7,6 +7,7 @@ import com.lanlink.protocol.Protocol;
 import com.lanlink.security.TlsContexts;
 import com.lanlink.security.TokenStore;
 import com.lanlink.tcp.ReceiptTracker;
+import com.lanlink.udp.HeartbeatMonitor;
 import com.lanlink.udp.UdpHeartbeatServer;
 import javax.net.ssl.*;
 import java.io.*;
@@ -55,6 +56,7 @@ public final class ChatServer {
         ScheduledExecutorService expiry = Executors.newSingleThreadScheduledExecutor(task -> { Thread thread = new Thread(task, "synq-typing-expiry"); thread.setDaemon(true); return thread; });
         expiry.scheduleAtFixedRate(ChatServer::expireClassicTyping, 1, 1, TimeUnit.SECONDS);
         expiry.scheduleAtFixedRate(ChatServer::flushRoster, 500, 500, TimeUnit.MILLISECONDS);
+        expiry.scheduleAtFixedRate(ChatServer::checkPresence, 1, 1, TimeUnit.SECONDS);
         ScheduledExecutorService monitor = ServerMonitor.start(tls ? "tls" : "tcp", ChatServer::joinedCount);
         String advertised = server.getInetAddress().isAnyLocalAddress() ? InetAddress.getLocalHost().getHostAddress() : server.getInetAddress().getHostAddress();
         System.out.println("SYNQ " + (tls ? "TLS" : "TCP") + " listening on " + advertised + ":" + port + " UDP " + (port + 1));
@@ -107,6 +109,7 @@ public final class ChatServer {
                         peer.name = Protocol.dec(fields[1]);
                         if (peer.name.isBlank() || peer.name.length() > 24) throw new IOException("Invalid username");
                         Sessions.register(new Sessions.Session(peer.id, peer.name, peer.name, peer.socket.getInetAddress(), frame -> safeSend(peer, frame)));
+                        HeartbeatMonitor.shared().sessionStarted(peer.id, System.currentTimeMillis());
                         Log.event("join", "Client connected id=" + peer.id + " name=" + peer.name + " remote=" + peer.socket.getRemoteSocketAddress() + " thread=" + Thread.currentThread().getName());
                         send(peer, "IDENTITY\t" + peer.id);
                         broadcast("NOTICE\t" + Protocol.enc(peer.name + " joined")); users();
@@ -116,13 +119,14 @@ public final class ChatServer {
                     case "TYPING_STOP" -> stopClassicTyping(peer);
                     case Frames.READ -> { if (peer.name != null && fields.length == 2) RECEIPTS.markRead(fields[1], peer.id).flatMap(ChatServer::findPeer).ifPresent(sender -> safeSend(sender, Frames.READ + "\t" + fields[1] + "\t" + peer.id)); }
                     case Frames.TCP_PING -> send(peer, Frames.TCP_PONG + "\t" + (fields.length > 1 ? fields[1] : ""));
+                    case Frames.ANNOUNCE_REQUEST -> send(peer, "ERROR\t" + Protocol.enc("LAN announcements need the integrated server and an admin login"));
                     case "LEAVE" -> { return; }
                     default -> send(peer, "ERROR\t" + Protocol.enc("Unknown command"));
                 }
             }
         } catch (Exception ex) { if (!(ex instanceof EOFException)) System.err.println("Client ended: " + ex.getMessage()); }
         finally {
-            stopClassicTyping(peer); PEERS.remove(peer); Sessions.unregister(peer.id); try { peer.socket.close(); } catch (IOException ignored) { }
+            stopClassicTyping(peer); PEERS.remove(peer); Sessions.unregister(peer.id); HeartbeatMonitor.shared().sessionEnded(peer.id); try { peer.socket.close(); } catch (IOException ignored) { }
             Log.event("leave", "Client disconnected id=" + peer.id + " thread=" + Thread.currentThread().getName());
             if (peer.name != null) { broadcast("NOTICE\t" + Protocol.enc(peer.name + " left")); users(); }
         }
@@ -187,13 +191,22 @@ public final class ChatServer {
         if (!rosterDirty) return;
         rosterDirty = false;
         StringBuilder frame = new StringBuilder("USERS");
-        for (Peer peer : PEERS) if (peer.name != null) frame.append('\t').append(peer.id).append('\t').append(Protocol.enc(peer.name));
+        for (Peer peer : PEERS) if (peer.name != null) frame.append('\t').append(peer.id).append('\t').append(Protocol.enc(peer.name)).append('\t').append(peer.away ? "away" : "online");
         broadcast(frame.toString());
+    }
+    /** M2: a session with no UDP heartbeat for 10 s is shown as away. */
+    private static void checkPresence() {
+        long now = System.currentTimeMillis();
+        for (Peer peer : PEERS) {
+            if (peer.name == null) continue;
+            boolean away = HeartbeatMonitor.shared().isAway(peer.id, now);
+            if (away != peer.away) { peer.away = away; rosterDirty = true; Log.info("PRESENCE " + peer.name + " is now " + (away ? "AWAY" : "ONLINE")); }
+        }
     }
 
     private static final class Peer {
         final String id = UUID.randomUUID().toString(); final Socket socket; final DataInputStream in; final OutputStream out;
-        final Set<String> typingTargets = ConcurrentHashMap.newKeySet(); volatile long lastTypingAt; volatile boolean typingBroadcast; volatile String name;
+        final Set<String> typingTargets = ConcurrentHashMap.newKeySet(); volatile long lastTypingAt; volatile boolean typingBroadcast, away; volatile String name;
         Peer(Socket socket) throws IOException { this.socket = socket; in = new DataInputStream(socket.getInputStream()); out = socket.getOutputStream(); }
         void close() { try { socket.close(); } catch (IOException ignored) { } }
     }

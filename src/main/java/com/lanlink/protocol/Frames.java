@@ -13,7 +13,8 @@ package com.lanlink.protocol;
  *   C→S JOIN            name token              token from LOGIN; required by the NIO server (M5).
  *                                               name = username or "username#label"; tcp/tls modes ignore the token
  *   S→C IDENTITY        sessionId
- *   S→C USERS           (sessionId name)*       roster, batched every 500 ms
+ *   S→C USERS           (sessionId name status)*  roster, batched every 500 ms; status online|away (M2)
+ *   C→S ANNOUNCE_REQUEST text                     admin only: multicast a LAN notice (M5 role + M2)
  *   S→C NOTICE          text
  *   C→S CHAT            text (recipientId+ | *)
  *   S→C CHAT            messageId senderId senderName timestamp text (recipientId+ | *)
@@ -38,10 +39,15 @@ package com.lanlink.protocol;
  *   S→C AUTH_ERROR      reason                        wrong password, replayed nonce, stale timestamp...
  *
  * UDP HEARTBEAT / PING (chat port + 1)
- *   C→S HEARTBEAT       sessionId seq
- *   S→C HEARTBEAT_ACK   seq
+ *   C→S HEARTBEAT       sessionId seq             seq = 1, 2, 3... per session (M2)
+ *   S→C HEARTBEAT_ACK   seq received missed outOfOrder   server's loss counters (M2);
+ *                                               a non-numeric id gets the old 2-field reply
  *   C→S PING            pingId sessionId
  *   S→C PONG            pingId
+ *
+ * MULTICAST GROUP 230.0.0.50:5003 (UDP, TTL 1) (M2)
+ *   S→* ANNOUNCE        serverName ipv4 authPort chatPort filePort    every 2 s
+ *   S→* LAN_NOTICE      noticeId from text timestamp                  sent twice; clients drop repeats
  * </pre>
  */
 public final class Frames {
@@ -59,4 +65,11 @@ public final class Frames {
     public static final String LOGIN = "LOGIN";
     public static final String LOGIN_OK = "LOGIN_OK";
     public static final String AUTH_ERROR = "AUTH_ERROR";
+
+    // M2 – UDP and multicast
+    public static final String ANNOUNCE = "ANNOUNCE";
+    public static final String LAN_NOTICE = "LAN_NOTICE";
+    public static final String ANNOUNCE_REQUEST = "ANNOUNCE_REQUEST";
+    public static final String HEARTBEAT = "HEARTBEAT";
+    public static final String HEARTBEAT_ACK = "HEARTBEAT_ACK";
 }

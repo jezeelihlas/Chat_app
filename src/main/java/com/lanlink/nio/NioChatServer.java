@@ -2,11 +2,15 @@ package com.lanlink.nio;
 
 import com.lanlink.protocol.Frames;
 import com.lanlink.protocol.Protocol;
+import com.lanlink.security.Role;
 import com.lanlink.security.TokenStore;
 import com.lanlink.server.ChatServer;
-import com.lanlink.tcp.ReceiptTracker;
 import com.lanlink.server.Log;
 import com.lanlink.server.Sessions;
+import com.lanlink.tcp.ReceiptTracker;
+import com.lanlink.udp.HeartbeatMonitor;
+import com.lanlink.udp.LanNotice;
+import com.lanlink.udp.MulticastAnnouncer;
 import com.lanlink.udp.UdpHeartbeatServer;
 
 import java.io.IOException;
@@ -52,6 +56,8 @@ public final class NioChatServer {
     private final TokenStore tokens;
     private final Queue<Runnable> tasks = new ConcurrentLinkedQueue<>();
     private final ReceiptTracker receipts = new ReceiptTracker();
+    private final HeartbeatMonitor heartbeats = HeartbeatMonitor.shared();
+    private volatile MulticastAnnouncer announcer;
     /** Joined sessions by id, in join order. Selector thread only. */
     private final Map<String, NioPeer> joined = new LinkedHashMap<>();
     private volatile Selector selector;
@@ -71,6 +77,11 @@ public final class NioChatServer {
 
     public int joinedClients() {
         return joinedClients;
+    }
+
+    /** Enables admin LAN announcements (M2 multicast); call before run(). */
+    public void setAnnouncer(MulticastAnnouncer announcer) {
+        this.announcer = announcer;
     }
 
     /** Runs a task on the selector thread. Safe to call from any thread. */
@@ -206,9 +217,25 @@ public final class NioChatServer {
             case "TYPING_STOP" -> stopTyping(peer);
             case Frames.READ -> { if (peer.name != null && fields.length == 2) forwardRead(peer, fields[1]); }
             case Frames.TCP_PING -> send(peer, Frames.TCP_PONG + "\t" + (fields.length > 1 ? fields[1] : ""));
+            case Frames.ANNOUNCE_REQUEST -> { if (peer.name != null && fields.length == 2) announce(peer, Protocol.dec(fields[1])); }
             case "LEAVE" -> drop(peer);
             default -> { }
         }
+    }
+
+    /** M5 + M2: only a session whose token carries the ADMIN role may multicast a LAN announcement. */
+    private void announce(NioPeer peer, String text) {
+        MulticastAnnouncer multicast = announcer;
+        if (multicast == null) { error(peer, "LAN announcements are not enabled on this server"); return; }
+        if (peer.role != Role.ADMIN) {
+            Log.info("ANNOUNCE rejected user=" + peer.username + " role=" + peer.role + " (admin role required)");
+            error(peer, "Only admins can send LAN announcements");
+            return;
+        }
+        String trimmed = text.strip();
+        if (trimmed.isEmpty() || trimmed.length() > LanNotice.MAX_TEXT) { error(peer, "Announcement must be 1-" + LanNotice.MAX_TEXT + " characters"); return; }
+        multicast.announce(peer.username, trimmed); // sent by the announcer's own thread, never blocks the selector
+        send(peer, "NOTICE\t" + Protocol.enc("LAN announcement multicast to " + multicast.group().getAddress().getHostAddress() + ":" + multicast.group().getPort()));
     }
 
     /** M1: a recipient displayed a message; tell its sender (only real recipients, once each). */
@@ -247,6 +274,7 @@ public final class NioChatServer {
         peer.role = check.grant().role();
         joined.put(peer.id, peer);
         joinedClients = joined.size();
+        heartbeats.sessionStarted(peer.id, System.currentTimeMillis()); // first heartbeat due within 10 s
         // Other threads (file service, admin tools) reach this client through the task queue.
         Sessions.register(new Sessions.Session(peer.id, name, username, peer.address, frame -> execute(() -> send(peer, frame))));
         Log.event("join", "NIO client joined id=" + peer.id + " name=" + peer.name + " role=" + peer.role + " thread=" + Thread.currentThread().getName());
@@ -332,6 +360,13 @@ public final class NioChatServer {
             lastHousekeepingAt = now;
             for (NioPeer peer : new ArrayList<>(joined.values())) {
                 if (!peer.typingTargets.isEmpty() && now - peer.lastTypingAt > TYPING_EXPIRY_MILLIS) stopTyping(peer);
+                // M2: presence follows the UDP heartbeats (the TCP connection may still be open while UDP is lost)
+                boolean away = heartbeats.isAway(peer.id, now);
+                if (away != peer.away) {
+                    peer.away = away;
+                    rosterDirty = true;
+                    Log.info("PRESENCE " + peer.name + " is now " + (away ? "AWAY (no UDP heartbeat for " + HeartbeatMonitor.AWAY_AFTER_MILLIS / 1000 + " s)" : "ONLINE (heartbeats resumed)"));
+                }
             }
         }
         // Batching: 200 joins in a burst cause a few USERS frames instead of 200 x 200.
@@ -339,7 +374,9 @@ public final class NioChatServer {
             rosterDirty = false;
             lastRosterAt = now;
             StringBuilder frame = new StringBuilder("USERS");
-            for (NioPeer peer : joined.values()) frame.append('\t').append(peer.id).append('\t').append(Protocol.enc(peer.name));
+            for (NioPeer peer : joined.values()) {
+                frame.append('\t').append(peer.id).append('\t').append(Protocol.enc(peer.name)).append('\t').append(peer.away ? "away" : "online");
+            }
             broadcast(frame.toString());
         }
     }
@@ -397,6 +434,7 @@ public final class NioChatServer {
         boolean wasJoined = joined.remove(peer.id) != null;
         joinedClients = joined.size();
         Sessions.unregister(peer.id);
+        heartbeats.sessionEnded(peer.id);
         Log.event("leave", "NIO client disconnected id=" + peer.id + " thread=" + Thread.currentThread().getName());
         if (wasJoined) {
             broadcast("NOTICE\t" + Protocol.enc(peer.name + " left"));

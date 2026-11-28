@@ -11,6 +11,10 @@ import com.lanlink.security.UserStore;
 import com.lanlink.tcp.ConnectionErrors;
 import com.lanlink.tcp.FrameReader;
 import com.lanlink.tcp.ReceiptBook;
+import com.lanlink.udp.Announcement;
+import com.lanlink.udp.DiscoveryListener;
+import com.lanlink.udp.LanNotice;
+import com.lanlink.udp.MulticastAnnouncer;
 import javax.net.ssl.*;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -25,6 +29,7 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.prefs.Preferences;
@@ -48,6 +53,17 @@ public final class ChatClient {
     private JButton registerButton;
     private volatile String sessionToken;
     private volatile Role sessionRole = Role.USER;
+    /** M2 demo flag: -Dsynq.demo.udploss=20 skips about 20% of HEARTBEAT datagrams so the server's loss counter moves. */
+    private static final int UDP_LOSS_PERCENT = Math.max(0, Math.min(100, Integer.getInteger("synq.demo.udploss", 0)));
+    private static final long HEARTBEAT_INTERVAL_MILLIS = 2000;
+    private volatile String udpLossText = "";
+    private final Set<String> awayUsers = new HashSet<>();
+    private final DefaultListModel<Announcement> discoveredServers = new DefaultListModel<>();
+    private final Map<String, Long> discoveredSeenAt = new HashMap<>();
+    private volatile DiscoveryListener discovery;
+    private Announcement selectedServer;
+    private JPanel lanBanner;
+    private JLabel lanBannerText;
     private final Map<String, JCheckBox> recipientChecks = new LinkedHashMap<>();
     private final Map<String, String> knownUsers = new LinkedHashMap<>();
     private final Set<String> chosenRecipientIds = new LinkedHashSet<>();
@@ -93,6 +109,7 @@ public final class ChatClient {
         String savedTheme = preferences.get("theme", "DARK");
         try { themeMode = ThemeMode.valueOf(savedTheme); } catch (IllegalArgumentException ex) { themeMode = ThemeMode.DARK; }
         applyPalette();
+        startDiscovery(); // M2: listen for server announcements for the whole lifetime of the client
     }
 
     private void applyPalette() {
@@ -119,7 +136,15 @@ public final class ChatClient {
         JPanel brand = new JPanel(); brand.setBackground(BRAND_BG); brand.setBorder(new EmptyBorder(48, 42, 42, 38)); brand.setLayout(new BoxLayout(brand, BoxLayout.Y_AXIS));
         JLabel logoArtwork = new JLabel(SynqLogo.fullLogoIcon(220)); logoArtwork.setAlignmentX(Component.LEFT_ALIGNMENT);
         brand.add(logoArtwork); brand.add(Box.createVerticalStrut(18));
-        JLabel pitch = new JLabel("Private chat on your local network."); pitch.setForeground(MUTED); pitch.setFont(new Font("SansSerif", Font.PLAIN, 15)); brand.add(pitch); brand.add(Box.createVerticalGlue());
+        JLabel pitch = new JLabel("Private chat on your local network."); pitch.setForeground(MUTED); pitch.setFont(new Font("SansSerif", Font.PLAIN, 15)); brand.add(pitch); brand.add(Box.createVerticalStrut(26));
+        // M2: servers heard on the multicast group; clicking one fills in the address and ports
+        JLabel lanHeading = fieldLabel("SERVERS ON THIS LAN (MULTICAST)"); brand.add(lanHeading); brand.add(Box.createVerticalStrut(6));
+        JList<Announcement> serverList = new JList<>(discoveredServers); serverList.setBackground(SURFACE); serverList.setForeground(FG); serverList.setFont(new Font("SansSerif", Font.PLAIN, 12)); serverList.setSelectionBackground(ACCENT_DARK); serverList.setSelectionForeground(FG);
+        serverList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION); serverList.addListSelectionListener(e -> { if (!e.getValueIsAdjusting()) useDiscoveredServer(serverList.getSelectedValue()); });
+        JScrollPane serverScroll = new JScrollPane(serverList); serverScroll.setBorder(BorderFactory.createLineBorder(borderColor())); serverScroll.setAlignmentX(Component.LEFT_ALIGNMENT);
+        serverScroll.setPreferredSize(new Dimension(300, 120)); serverScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE, 120)); brand.add(serverScroll); brand.add(Box.createVerticalStrut(6));
+        JLabel lanHint = new JLabel("<html>Click a server to fill in its address, or type it manually.</html>"); lanHint.setForeground(MUTED); lanHint.setFont(new Font("SansSerif", Font.PLAIN, 11)); lanHint.setAlignmentX(Component.LEFT_ALIGNMENT); brand.add(lanHint);
+        brand.add(Box.createVerticalGlue());
         JLabel note = new JLabel("PRIVATE BY DESIGN  /  NO INTERNET REQUIRED"); note.setForeground(BRAND_MUTED); note.setFont(new Font("SansSerif", Font.BOLD, 10)); brand.add(note);
         JPanel form = new JPanel(); form.setBackground(BG); form.setBorder(new EmptyBorder(48, 48, 40, 48)); form.setLayout(new BoxLayout(form, BoxLayout.Y_AXIS));
         JLabel heading = new JLabel(secure ? "Sign in to SYNQ" : "Connect to chat"); heading.setFont(new Font("SansSerif", Font.BOLD, 25)); heading.setForeground(FG);
@@ -241,6 +266,8 @@ public final class ChatClient {
         try { heartbeat = new DatagramSocket(); heartbeat.setSoTimeout(1000); }
         catch (SocketException ex) { updateNetworkStatus("UDP unavailable", -1); return; }
         DatagramSocket current = heartbeat; InetAddress address = serverAddress; int udpPort = tcpPort + 1; udpStartedNanos = System.nanoTime();
+        udpSequence.set(0); udpLossText = "";
+        if (UDP_LOSS_PERCENT > 0) System.out.println("DEMO: -Dsynq.demo.udploss=" + UDP_LOSS_PERCENT + " -> about " + UDP_LOSS_PERCENT + "% of HEARTBEAT datagrams will not be sent");
         Thread receiver = new Thread(() -> {
             byte[] buffer = new byte[256];
             while (connected && !current.isClosed()) try {
@@ -252,6 +279,13 @@ public final class ChatClient {
                     long latency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - sentAt); lastUdpLatencyMillis = latency; lastUdpResponseNanos = System.nanoTime();
                     System.out.println("UDP PONG id=" + fields[1] + " endpoint=" + packet.getSocketAddress() + " latencyMs=" + latency);
                     SwingUtilities.invokeLater(() -> updateNetworkStatus(null, latency));
+                } else if (fields.length == 5 && fields[0].equals(Frames.HEARTBEAT_ACK)) {
+                    // M2: the server's view of our heartbeats, worked out from gaps in the sequence numbers
+                    long received = Long.parseLong(fields[2]), missed = Long.parseLong(fields[3]), late = Long.parseLong(fields[4]);
+                    long total = received + missed;
+                    udpLossText = String.format("UDP loss %.0f%% (%d/%d missed%s)", total == 0 ? 0.0 : 100.0 * missed / total, missed, total, late > 0 ? ", " + late + " late" : "");
+                    long latency = lastUdpLatencyMillis; lastUdpResponseNanos = System.nanoTime();
+                    SwingUtilities.invokeLater(() -> updateNetworkStatus(null, latency));
                 }
             } catch (SocketTimeoutException ignored) {
                 long reference = lastUdpResponseNanos == 0 ? udpStartedNanos : lastUdpResponseNanos;
@@ -262,12 +296,16 @@ public final class ChatClient {
         Thread pulse = new Thread(() -> {
             while (connected && !current.isClosed()) try {
                 if (selfId.isEmpty()) { Thread.sleep(100); continue; }
-                String sequence = Long.toUnsignedString(udpSequence.incrementAndGet());
-                sendDatagram(current, "HEARTBEAT\t" + selfId + "\t" + sequence, address, udpPort);
+                String sequence = Long.toUnsignedString(udpSequence.incrementAndGet()); // 1, 2, 3... lets the server spot gaps
+                if (UDP_LOSS_PERCENT > 0 && ThreadLocalRandom.current().nextInt(100) < UDP_LOSS_PERCENT) {
+                    System.out.println("DEMO udploss: HEARTBEAT seq=" + sequence + " dropped (not sent)"); // simulated lost datagram
+                } else {
+                    sendDatagram(current, "HEARTBEAT\t" + selfId + "\t" + sequence, address, udpPort);
+                }
                 pendingUdpPings.put(sequence, System.nanoTime());
                 sendDatagram(current, "PING\t" + sequence + "\t" + selfId, address, udpPort);
                 long cutoff = System.nanoTime() - TimeUnit.SECONDS.toNanos(15); pendingUdpPings.entrySet().removeIf(entry -> entry.getValue() < cutoff);
-                Thread.sleep(3000);
+                Thread.sleep(HEARTBEAT_INTERVAL_MILLIS);
             } catch (Exception ex) { if (!current.isClosed()) System.err.println("UDP send failed: " + ex.getMessage()); }
         }, "synq-udp-heartbeat"); pulse.setDaemon(true); pulse.start();
     }
@@ -279,10 +317,73 @@ public final class ChatClient {
 
     private void updateNetworkStatus(String warning, long latency) {
         if (networkStatusLabel == null) return;
-        if (warning != null) { networkStatusLabel.setText("●  " + (activeTls ? "TLS" : "TCP") + " · " + warning); networkStatusLabel.setForeground(new Color(0xE6B85C)); }
-        else { networkStatusLabel.setText("●  " + (activeTls ? "TLS" : "TCP") + " · " + latency + " ms"); networkStatusLabel.setForeground(activeTls ? new Color(89, 207, 157) : ACCENT); }
-        if (connectionInfo != null) connectionInfo.setText("<html>" + (activeTls ? negotiatedTlsVersion + "<br>" : "") + serverAddress.getHostAddress() + ":" + (port == null ? "" : port.getText().trim()) + "<br>UDP RTT: " + (latency >= 0 ? latency + " ms" : warning == null ? "waiting for response" : warning) + "</html>");
+        String loss = udpLossText.isEmpty() ? "" : " · " + udpLossText;
+        if (warning != null) { networkStatusLabel.setText("●  " + (activeTls ? "TLS" : "TCP") + " · " + warning + loss); networkStatusLabel.setForeground(new Color(0xE6B85C)); }
+        else { networkStatusLabel.setText("●  " + (activeTls ? "TLS" : "TCP") + " · " + (latency >= 0 ? latency + " ms" : "measuring") + loss); networkStatusLabel.setForeground(activeTls ? new Color(89, 207, 157) : ACCENT); }
+        if (connectionInfo != null) connectionInfo.setText("<html>" + (activeTls ? negotiatedTlsVersion + "<br>" : "") + (sessionToken != null ? "Signed in via TLS · role " + sessionRole + "<br>" : "")
+                + serverAddress.getHostAddress() + ":" + (port == null ? "" : port.getText().trim()) + "<br>UDP RTT: " + (latency >= 0 ? latency + " ms" : warning == null ? "waiting for response" : warning)
+                + (udpLossText.isEmpty() ? "" : "<br>" + udpLossText) + "</html>");
     }
+
+    // ---------- M2: multicast discovery and LAN announcements ----------
+
+    /** Joins the multicast group on a background thread (socket work stays off the EDT). */
+    private void startDiscovery() {
+        Thread starter = new Thread(() -> {
+            try {
+                discovery = DiscoveryListener.start(MulticastAnnouncer.groupFromSettings(),
+                        found -> SwingUtilities.invokeLater(() -> serverDiscovered(found)),
+                        notice -> SwingUtilities.invokeLater(() -> showLanNotice(notice)));
+                System.out.println("Listening for SYNQ servers on multicast " + MulticastAnnouncer.groupFromSettings());
+            } catch (IOException ex) {
+                System.err.println("Multicast discovery unavailable: " + ex.getMessage() + " (type the server address instead)");
+            }
+        }, "synq-discovery-start");
+        starter.setDaemon(true); starter.start();
+        new javax.swing.Timer(1000, e -> expireDiscoveredServers()).start();
+    }
+
+    private void serverDiscovered(Announcement found) {
+        String key = found.ip() + ":" + found.chatPort();
+        boolean known = discoveredSeenAt.containsKey(key);
+        discoveredSeenAt.put(key, System.currentTimeMillis());
+        if (known) return;
+        discoveredServers.addElement(found);
+        System.out.println("Discovered by multicast: " + found);
+    }
+
+    private void expireDiscoveredServers() {
+        long cutoff = System.currentTimeMillis() - 7000; // three missed announcements
+        for (int i = discoveredServers.size() - 1; i >= 0; i--) {
+            Announcement server = discoveredServers.get(i); String key = server.ip() + ":" + server.chatPort();
+            if (discoveredSeenAt.getOrDefault(key, 0L) < cutoff) { discoveredServers.remove(i); discoveredSeenAt.remove(key); }
+        }
+    }
+
+    private void useDiscoveredServer(Announcement server) {
+        if (server == null || host == null) return;
+        selectedServer = server;
+        host.setText(server.ip()); port.setText(Integer.toString(server.chatPort())); authPort = server.authPort();
+        if (status != null) status.setText("  ●  Selected " + server.serverName() + " (login " + server.authPort() + ", files " + server.filePort() + ")");
+    }
+
+    private void showLanNotice(LanNotice notice) {
+        System.out.println("MULTICAST LAN_NOTICE from " + notice.from() + ": " + notice.text());
+        if (lanBanner != null && lanBannerText != null && messages != null) {
+            lanBannerText.setText("<html><b>LAN announcement from " + escapeHtml(notice.from()) + ":</b> " + escapeHtml(notice.text()) + "</html>");
+            lanBanner.setVisible(true); lanBanner.revalidate();
+            addNotice("LAN announcement from " + notice.from() + ": " + notice.text());
+        } else if (status != null) {
+            status.setText("  ●  LAN announcement from " + notice.from() + ": " + notice.text());
+        }
+    }
+
+    private void promptAnnouncement() {
+        String text = JOptionPane.showInputDialog(frame, "Message for every SYNQ client on this LAN (admins only):", "LAN announcement", JOptionPane.PLAIN_MESSAGE);
+        if (text != null && !text.isBlank()) sendAsync(Frames.ANNOUNCE_REQUEST + "\t" + Protocol.enc(text.strip()));
+    }
+
+    private static String escapeHtml(String text) { return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); }
 
     private JPanel buildNavigationRail(boolean tls) {
         JPanel rail = new JPanel(new BorderLayout()); rail.setBackground(themeMode == ThemeMode.DARK ? new Color(0x15191D) : new Color(0xE9EEF2)); rail.setPreferredSize(new Dimension(64, 1));
@@ -375,7 +476,16 @@ public final class ChatClient {
         JButton searchConversation = iconButton("search", "Search people"); searchConversation.addActionListener(e -> rosterSearch.requestFocusInWindow());
         detailsToggle = iconButton("details", "Show or hide details"); detailsToggle.addActionListener(e -> { detailsExpanded = !detailsExpanded; updateDetailsVisibility(); });
         JButton settings = iconButton("settings", "Settings"); settings.addActionListener(e -> showSettings(tls));
-        JButton disconnect = smallButton("Disconnect"); disconnect.addActionListener(e -> { disconnect(); frame.dispose(); showConnect(); }); actions.setBorder(new EmptyBorder(0, 8, 0, 16)); actions.add(networkStatusLabel); actions.add(searchConversation); actions.add(detailsToggle); actions.add(settings); actions.add(disconnect); header.add(actions, BorderLayout.EAST); conversation.add(header, BorderLayout.NORTH);
+        JButton disconnect = smallButton("Disconnect"); disconnect.addActionListener(e -> { disconnect(); frame.dispose(); showConnect(); }); actions.setBorder(new EmptyBorder(0, 8, 0, 16)); actions.add(networkStatusLabel); actions.add(searchConversation); actions.add(detailsToggle); actions.add(settings);
+        if (sessionToken != null) { // M2 + M5: the server checks the ADMIN role; the button is shown to everyone so the refusal can be demonstrated
+            JButton announce = smallButton("Announce"); announce.setToolTipText("Multicast a notice to every SYNQ client on the LAN (admin role required; you are " + sessionRole + ")");
+            announce.addActionListener(e -> promptAnnouncement()); actions.add(announce);
+        }
+        actions.add(disconnect); header.add(actions, BorderLayout.EAST);
+        lanBanner = new JPanel(new BorderLayout(10, 0)); lanBanner.setBackground(new Color(0x5A4A12)); lanBanner.setBorder(new EmptyBorder(8, 16, 8, 12)); lanBanner.setVisible(false);
+        lanBannerText = new JLabel(" "); lanBannerText.setForeground(new Color(0xFFF3C4)); lanBannerText.setFont(new Font("Segoe UI", Font.PLAIN, 12)); lanBanner.add(lanBannerText, BorderLayout.CENTER);
+        JButton dismiss = smallButton("Dismiss"); dismiss.addActionListener(e -> lanBanner.setVisible(false)); lanBanner.add(dismiss, BorderLayout.EAST);
+        JPanel north = new JPanel(new BorderLayout()); north.add(header, BorderLayout.NORTH); north.add(lanBanner, BorderLayout.SOUTH); conversation.add(north, BorderLayout.NORTH);
         messages = new ScrollableColumn(BG); messages.setLayout(new BoxLayout(messages, BoxLayout.Y_AXIS)); messages.setBorder(new EmptyBorder(18, 24, 18, 24));
         messageScroll = new JScrollPane(messages); messageScroll.setBorder(null); messageScroll.getViewport().setBackground(BG); messageScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER); messageScroll.getVerticalScrollBar().setUnitIncrement(16); styleScrollBar(messageScroll); conversation.add(messageScroll, BorderLayout.CENTER);
         JPanel composer = new JPanel(new BorderLayout(8, 7)); composer.setBackground(BG); composer.setBorder(new EmptyBorder(10, 18, 15, 18));
@@ -424,9 +534,9 @@ public final class ChatClient {
         long probeNumber = 0;
         try {
             while (connected) {
-                String frame;
+                String incoming;
                 try {
-                    frame = reader.read();
+                    incoming = reader.read();
                 } catch (SocketTimeoutException quiet) {
                     // M1: no bytes for READ_TIMEOUT_MILLIS. Probe once; if the next period is silent too, the server is gone.
                     if (probeOutstanding) throw new SocketTimeoutException("Read timed out: no answer to " + Frames.TCP_PING + " within " + (READ_TIMEOUT_MILLIS / 1000) + " s");
@@ -436,7 +546,7 @@ public final class ChatClient {
                     continue;
                 }
                 probeOutstanding = false; // any frame proves the connection is alive
-                String[] fields = Protocol.fields(frame);
+                String[] fields = Protocol.fields(incoming);
                 SwingUtilities.invokeLater(() -> {
                     switch (fields[0]) {
                         case "IDENTITY" -> selfId = fields[1];
@@ -456,7 +566,10 @@ public final class ChatClient {
                         case Frames.READ -> { if (fields.length > 2) { receipts.read(fields[1], fields[2]); renderHistory(true); } }
                         case Frames.TCP_PONG -> System.out.println("TCP_PONG received: connection is alive");
                         case "HEARTBEAT_ACK" -> { }
-                        case "ERROR" -> addNotice("Error: " + Protocol.dec(fields[1]));
+                        case "ERROR" -> {
+                            String error = Protocol.dec(fields[1]); addNotice("Error: " + error);
+                            if (error.startsWith("Only admins")) JOptionPane.showMessageDialog(frame, error + " (your role: " + sessionRole + ")", "Not allowed", JOptionPane.WARNING_MESSAGE);
+                        }
                     }
                 });
             }
@@ -559,7 +672,10 @@ public final class ChatClient {
     }
 
     private void updateRoster(String[] fields) {
-        knownUsers.clear(); for (int i = 1; i + 1 < fields.length; i += 2) knownUsers.put(fields[i], Protocol.dec(fields[i + 1]));
+        knownUsers.clear(); awayUsers.clear();
+        // USERS = (id name status)*; status (M2) is online|away
+        int stride = fields.length > 3 && (fields[3].equals("online") || fields[3].equals("away")) ? 3 : 2;
+        for (int i = 1; i + 1 < fields.length; i += stride) { knownUsers.put(fields[i], Protocol.dec(fields[i + 1])); if (stride == 3 && i + 2 < fields.length && fields[i + 2].equals("away")) awayUsers.add(fields[i]); }
         chosenRecipientIds.retainAll(knownUsers.keySet()); if (everyone != null) everyoneMode = everyone.isSelected(); renderRoster(); if (onlineCount != null) onlineCount.setText(knownUsers.size() + " online"); selectionChanged();
     }
 
@@ -571,14 +687,14 @@ public final class ChatClient {
         for (Map.Entry<String, String> item : knownUsers.entrySet()) {
             String id = item.getKey(), name = item.getValue(); if (id.equals(selfId)) continue;
             ensureRecipientCheck(id, name);
-            if (rosterFilter.isEmpty() || name.toLowerCase(Locale.ROOT).contains(rosterFilter)) addConversationRow(id, name, latestPreview(id), false, id.equals(activeConversationId) ? "person-active" : "person");
+            if (rosterFilter.isEmpty() || name.toLowerCase(Locale.ROOT).contains(rosterFilter)) addConversationRow(id, name, (awayUsers.contains(id) ? "Away · " : "") + latestPreview(id), false, id.equals(activeConversationId) ? "person-active" : "person");
         }
         updateRecipientChecks();
         roster.revalidate(); roster.repaint(); updateConversationHeader();
     }
 
     private void addConversationRow(String id, String name, String preview, boolean broadcast, String style) {
-        ConversationRow row = new ConversationRow(name, preview, broadcast ? "S" : initials(name), style.equals("broadcast") ? everyoneMode : id.equals(activeConversationId), !broadcast);
+        ConversationRow row = new ConversationRow(name, preview, broadcast ? "S" : initials(name), style.equals("broadcast") ? everyoneMode : id.equals(activeConversationId), !broadcast && !awayUsers.contains(id));
         bindConversationClick(row, id);
         row.setAlignmentX(Component.LEFT_ALIGNMENT); roster.add(row);
     }
@@ -610,7 +726,7 @@ public final class ChatClient {
         if (conversationTitle == null || conversationSubtitle == null) return;
         Set<String> selected = selectedRecipientIds();
         if (everyone != null && everyone.isSelected()) { conversationTitle.setText("Everyone"); conversationSubtitle.setText(knownUsers.size() + " people · Broadcast conversation"); }
-        else if (selected.size() == 1) { String id = selected.iterator().next(); conversationTitle.setText(knownUsers.getOrDefault(id, "Conversation")); conversationSubtitle.setText("Online · Direct message"); }
+        else if (selected.size() == 1) { String id = selected.iterator().next(); conversationTitle.setText(knownUsers.getOrDefault(id, "Conversation")); conversationSubtitle.setText((awayUsers.contains(id) ? "Away (no UDP heartbeat for 10 s)" : "Online") + " · Direct message"); }
         else if (!selected.isEmpty()) { conversationTitle.setText("Group message"); conversationSubtitle.setText(selected.size() + " recipients · Selective delivery"); }
         else { conversationTitle.setText("Your messages"); conversationSubtitle.setText("Select a chat or start a new conversation"); }
     }
@@ -711,7 +827,7 @@ public final class ChatClient {
         Set<String> ids = selectedRecipientIds();
         audienceDetails.setText(recipientHint == null ? "" : recipientHint.getText());
         if (everyone.isSelected()) { detailName.setText("Everyone"); detailStatus.setText(knownUsers.size() + " people online"); detailAbout.setText("Broadcast conversation"); }
-        else if (ids.size() == 1) { String id = ids.iterator().next(); String name = knownUsers.getOrDefault(id, "Selected person"); detailName.setText(name); detailStatus.setText("●  Online"); detailAbout.setText("Private LAN conversation"); }
+        else if (ids.size() == 1) { String id = ids.iterator().next(); String name = knownUsers.getOrDefault(id, "Selected person"); detailName.setText(name); detailStatus.setText(awayUsers.contains(id) ? "●  Away (no heartbeat)" : "●  Online"); detailAbout.setText("Private LAN conversation"); }
         else if (!ids.isEmpty()) { detailName.setText("Group message"); detailStatus.setText(ids.size() + " recipients selected"); detailAbout.setText("Multi-recipient conversation"); }
         else { detailName.setText(currentUser); detailStatus.setText("●  Online"); detailAbout.setText("Choose people to start a conversation"); }
     }
