@@ -1,0 +1,71 @@
+﻿# SYNQ
+
+SYNQ is a Java 17+ Swing LAN messenger with framed TCP chat, server-issued session IDs, recipient-selective delivery, typing indicators, and bounded client-side session history. It also demonstrates UDP heartbeat acknowledgements and RTT pings, multithreaded classic/TLS servers, a selector-based NIO server, IP addressing, and validated TLS. No database is used.
+
+## Requirements
+Install JDK 17 or 21, Apache Maven, and the VS Code Extension Pack for Java. Check `java -version` and `mvn -version` in a fresh terminal.
+
+## Build and test
+From the project folder:
+
+```powershell
+mvn clean test
+mvn clean package
+```
+
+Tests cover framing, Unicode, history ordering/deduplication/bounds, five-client concurrency, private/group/broadcast routing, typing, UDP request/reply and RTT, and TLS trust rejection. See [NETWORK_VERIFICATION.md](docs/NETWORK_VERIFICATION.md) for the latest recorded results and coverage limits.
+
+## Run locally
+Run the server in one terminal and leave it open:
+
+```powershell
+mvn exec:java "-Dexec.args=server tcp 5000"
+```
+
+Run one client in a second terminal:
+
+```powershell
+mvn exec:java
+```
+
+Connect using `127.0.0.1`, port `5000`. Open the client command in four additional terminals to demonstrate five clients. To stop the server, press Ctrl+C in its terminal.
+
+If the VS Code terminal cannot find Java or Maven, set the paths for that terminal first:
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Microsoft\jdk-21.0.13.21-hotspot'
+$env:Path = "$env:JAVA_HOME\bin;$env:USERPROFILE\tools\apache-maven-3.10.1\bin;$env:Path"
+```
+
+## Server modes
+Only run one server mode on a port at a time. Stop the active server with Ctrl+C first.
+
+```powershell
+mvn exec:java "-Dexec.args=server nio 5000"
+mvn exec:java "-Dexec.args=server tls 5000" "-Dlanlink.keystore=server.p12"
+```
+
+For TLS, set the certificate password in `SYNQ_TLS_STOREPASS` before starting the server. The client uses `SYNQ_TLS_TRUSTPASS` for its truststore password, plus JVM properties `-Dlanlink.client.mode=tls -Dlanlink.truststore=client-truststore.p12`. Generate local development key/trust stores using `scripts/generate-dev-certificates.ps1`; include the server LAN DNS name or IP in the certificate SAN when connecting from another device. The client validates the certificate and hostname through its truststore.
+
+## Connect across a LAN
+On the server laptop, find its address with `ipconfig`. Enter that LAN IP in the client's server address field. Permit TCP port 5000 and UDP port 5001 through the server laptop's firewall. Internet access is not required.
+
+The client remembers the last name, server address, and port. If the connection drops, it returns to the connection screen so the user can connect again. It does not reconnect automatically; a new connection receives a new session ID.
+
+## Recipient selection, typing, and history
+The roster uses checkboxes for specific recipients; select one or several people for a private/group message. Select **Everyone** for a broadcast. The message composer shows its current scope.
+
+The client includes dark and light appearance themes. Switch themes from the connection screen or open **Settings** while connected; the selected theme is saved on this computer. The chat window uses a slim icon navigation rail, a searchable conversation list with circular online avatars and message previews, custom message bubbles, a centered empty state, and a compact details panel that hides on narrower windows. Selective multi-recipient messaging is available from the Contacts or New Message controls. The rounded composer supports multiline text: Enter sends and Shift+Enter inserts a line break. Image/file, voice, and room controls identify themselves as unavailable because the current server protocol does not support those features.
+
+Typing events travel over the existing TCP, NIO, or TLS connection only to the selected recipients. The client sends one start event while typing, refreshes the inactivity timer on keystrokes, and sends stop after two seconds idle, on send, or when the selection changes. The server also expires stale typing state and clears it when a sender disconnects.
+
+Each client stores up to 500 delivered messages in memory for its current connection. No history is uploaded, requested from the server, or saved to disk. Messages are ordered by server timestamp and filtered using stable session IDs: one-to-one history uses the two participants; a group history uses the sender plus the exact recipient set; **Everyone** shows broadcasts. Closing or disconnecting clears the local session history.
+
+## Protocol and networking concepts
+TCP/NIO/TLS messages use a four-byte big-endian UTF-8 length prefix, capped at 64 KiB. Protocol fields use Base64URL where they contain display text. Each accepted session receives a server-generated UUID; recipient routing, history scope, and typing state use these IDs, while names are only for display. Chat message IDs and timestamps are generated by the server. `TYPING_START` and `TYPING_STOP` frames carry selected user IDs. UDP sends heartbeat and ping requests to TCP port + 1 and measures response time. UDP expiry does not currently update roster presence. Server acknowledgements indicate queued/accepted messages, not delivery/read receipts.
+
+Rooms, server-side persistence, delivered/read receipts, file/image/voice transfer, and automatic reconnect are not implemented. See [FIVE_MEMBER_DEMO_GUIDE.md](docs/FIVE_MEMBER_DEMO_GUIDE.md) for a five-member module presentation plan.
+
+Localhost (`127.0.0.1`) refers to the same computer. A LAN IP identifies the server on its local Wi-Fi/Ethernet network. A port identifies the server process endpoint, and `InetAddress` resolves host names and addresses.
+
+See [ARCHITECTURE.md](docs/ARCHITECTURE.md), [NETWORK_CONCEPTS.md](docs/NETWORK_CONCEPTS.md), [MEMBER_RESPONSIBILITIES.md](docs/MEMBER_RESPONSIBILITIES.md), and [DEMO_GUIDE.md](docs/DEMO_GUIDE.md).
