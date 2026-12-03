@@ -1,6 +1,6 @@
 # SYNQ network verification report
 
-**Scope:** automated tests and loopback checks on one Windows 11 laptop (JDK 21, Maven 3.9), automated and loopback checks run on 28 November 2026, manual GUI tests on 3 December 2026. Nothing here claims a test across two laptops; see "Not yet verified".
+**Scope:** one Windows 11 laptop (JDK 21, Maven 3.9). The automated tests and loopback checks ran on 28 November 2026, and the manual GUI tests on 3 December 2026. Nothing here claims a test across two laptops; see "Not yet verified".
 
 ## Automated tests
 
