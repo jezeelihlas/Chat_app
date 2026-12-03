@@ -1,6 +1,6 @@
 # SYNQ network verification report
 
-**Scope:** one Windows 11 laptop (JDK 21, Maven 3.9). The automated tests and loopback checks ran on 28 November 2026, and the manual GUI tests on 3 December 2026. Nothing here claims a test across two laptops; see "Not yet verified".
+**Scope:** one Windows 11 laptop (JDK 25, Maven 3.9.16). The automated tests and loopback checks ran on 1 December 2026, and the manual GUI tests on 3 December 2026. After the chat-list fix, the 47 automated tests were run again and passed. Nothing here claims a test across two laptops; see "Not yet verified".
 
 ## Automated tests
 
@@ -25,20 +25,18 @@
 | M5 TLS | `ReplayGuardTest` (4) | Nonce once only, 120 s window both ways, replay after the window fails on its timestamp, malformed nonces |
 | M5 TLS | `AuthServerTest` (1) | Register and login over real TLS, token accepted, wrong password, duplicate user, replayed and stale LOGIN refused, admin role, untrusted client rejected |
 
-## Live loopback checks (28 November 2026)
+## Live loopback checks (1 December 2026)
 
-These were run on the built classes, not just the unit tests:
+These were run on the built program, not just the unit tests. Each LoadBot run used 200 bots, one chat every 4 s per bot, for about 20 s.
 
 | Check | Result |
 | --- | --- |
-| LoadBot 200 → `server nio` (plain `java`, 3 s monitor) | `clients=200 jvmThreads=9`, 0 failures, about 50 chats/s |
-| LoadBot 200 → `server tcp` | `clients=200 jvmThreads=210` (one thread per client) |
-| Integrated `server` + LoadBot 50 with TLS login | LoadBot logged in once over TLS 1.3, 50 bots joined with the token; `jvmThreads=14` |
-| `replay-demo` against the integrated server | First LOGIN accepted; identical frame → "already used (replay)"; 180 s old timestamp → "older than 120 s"; server logged `replay rejected … REPLAYED_NONCE` / `STALE_TIMESTAMP` |
-| 5 × 15 MB uploads at once, `chunkDelayMs=10` | Server: `pool: 4/4 workers busy, 1 waiting in queue`. Four finished in about 3.8 s, the fifth (queued) in about 7.5 s; all SHA-256 verified; registry consistent |
-| Same with `-Dsynq.demo.unsync=true` | `registry.totalBytes=31,457,280 expected=78,643,200 -> LOST UPDATES` |
-| Control: synchronized with the same 2 ms race window | `78,643,200 = 78,643,200 -> consistent` (slower, because the lock serializes the pauses) |
-| Swing client start-up next to the integrated server | No exceptions; multicast discovery listed the server on the Wi-Fi and loopback addresses |
+| LoadBot 200 → integrated `server` (TLS login, then NIO chat) | `jvmThreads` 13 idle, 15 with 200 clients (+2); 0 failed clients |
+| LoadBot 200 → `server tcp` | `jvmThreads` 10 idle, 210 with 200 clients (+200, one thread per client); 0 failed clients |
+| `replay-demo` against the integrated server | TLS 1.3 with `TLS_AES_256_GCM_SHA384`. First LOGIN accepted (token bound to 127.0.0.1, valid 120 min); identical frame → "already used (replay)"; 180 s old timestamp → "older than 120 s"; server logged `REPLAYED_NONCE` / `STALE_TIMESTAMP` |
+| 5 × 15 MB uploads at once, `chunkDelayMs=10` | Server: `4/4 workers busy, 1 waiting in queue`. Uploads 1 to 4 finished after about 2.75 s, the fifth (queued) after about 6.5 s; all SHA-256 verified |
+| Same with `-Dsynq.demo.unsync=true` and a 2 ms race window | 41,746,432 bytes counted, 78,643,200 expected: `LOST UPDATES` (36,896,768 bytes, 47%) |
+| Control: synchronized with the same 2 ms race window | 78,643,200 = 78,643,200, consistent. The first four uploads took 6.4 s instead of 4.4 s, because the lock serializes the pauses |
 
 Timings depend on the Windows timer, where `Thread.sleep(10)` takes about 15 ms.
 

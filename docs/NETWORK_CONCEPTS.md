@@ -42,7 +42,7 @@ Each concept has a real job in the integrated application. Port numbers are the 
 - **Buffers.** Each peer keeps an input `ByteBuffer`; `FrameDecoder` returns every complete frame and keeps the partial tail (`flip` / `mark` / `reset` / `compact`). An output queue keeps buffers that were only partly written.
 - **Cross-thread work.** The file service pushing `FILE_OFFER` and the multicast admin check go through `execute()`: the task joins a queue and `selector.wakeup()` interrupts `select()`. Only the selector thread touches keys and buffers.
 - **Batching and monitoring.** Roster frames are batched every 500 ms, and the accept backlog is 512. `ServerMonitor` prints the JVM thread count and client count every 5 s.
-- **LoadBot.** It drives N connections from one client-side selector. Measured with 200 bots: NIO 9 JVM threads against 210 for `server tcp`.
+- **LoadBot.** It drives N connections from one client-side selector. Measured with 200 bots: the integrated NIO server used 15 JVM threads (13 idle), against 210 for `server tcp`.
 
 ## TLS security (M5)
 - **TLS service (5443).**
