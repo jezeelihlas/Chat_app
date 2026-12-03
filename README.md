@@ -86,7 +86,7 @@ Only one server can use a port at a time. Optional arguments are `server [mode] 
 
 ## Connect across a LAN
 
-Put both laptops on the same phone hotspot. Allow TCP 5000, 5002 and 5443, and UDP 5001 and 5003, through Windows Firewall. Create the certificate with the server's LAN IP and sync both clocks. The exact commands are in the "Two laptops" section of [FIVE_MEMBER_DEMO_GUIDE.md](docs/FIVE_MEMBER_DEMO_GUIDE.md). Campus Wi-Fi often blocks multicast; typing the server IP always works.
+Put both laptops on the same phone hotspot. Allow TCP 5000, 5002 and 5443, and UDP 5001 and 5003, through Windows Firewall. Create the certificate with the server's LAN IP and sync both clocks. `scripts/generate-dev-certificates.ps1 -LanIp <server IP>` creates that certificate. Campus Wi-Fi often blocks multicast; typing the server IP always works.
 
 ## Features
 
@@ -110,8 +110,5 @@ Put both laptops on the same phone hotspot. Allow TCP 5000, 5002 and 5443, and U
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md): diagram, ports, threads, frames
 - [NETWORK_CONCEPTS.md](docs/NETWORK_CONCEPTS.md): each concept and how SYNQ uses it
-- [MEMBER_RESPONSIBILITIES.md](docs/MEMBER_RESPONSIBILITIES.md): member, concept, classes, Java APIs, viva points
-- [FIVE_MEMBER_DEMO_GUIDE.md](docs/FIVE_MEMBER_DEMO_GUIDE.md): 2-minute demo per member, two-laptop setup, beyond the slides
-- [DEMO_GUIDE.md](docs/DEMO_GUIDE.md): full rehearsal checklist
 - [NETWORK_VERIFICATION.md](docs/NETWORK_VERIFICATION.md): test and live-check results
 - All frame types: `src/main/java/com/lanlink/protocol/Frames.java`

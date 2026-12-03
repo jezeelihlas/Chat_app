@@ -39,12 +39,12 @@ These were run on the built classes, not just the unit tests:
 | Same with `-Dsynq.demo.unsync=true` | `registry.totalBytes=31,457,280 expected=78,643,200 -> LOST UPDATES` |
 | Control: synchronized with the same 2 ms race window | `78,643,200 = 78,643,200 -> consistent` (slower, because the lock serializes the pauses) |
 | Swing client start-up next to the integrated server | No exceptions; multicast discovery listed the server on the Wi-Fi and loopback addresses |
+| Manual GUI run on 3 December 2026: server and five clients on 127.0.0.1, one Windows 11 laptop | Log in, Create account, ✓ → ✓✓, the announcement banner and the transfer window all worked |
 
 Timings depend on the Windows timer, where `Thread.sleep(10)` takes about 15 ms.
 
 ## Not yet verified
 
-- **Interactive GUI flows.** Clicking Log in or Create account, seeing ✓ → ✓✓, the announcement banner, and the transfer window were built and compiled, and the protocol under each is covered by the tests above. They were **not** clicked through by a person. Rehearse them with [DEMO_GUIDE.md](DEMO_GUIDE.md).
 - **Two laptops:** hotspot, firewall rules, LAN-IP certificate, multicast across devices.
 - **Wireshark capture** of 5443 against 5000.
 - **The read-timeout path** (server silently unreachable for 20 s) is covered by `FrameReaderTest` and the client code, but was not provoked live.
