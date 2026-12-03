@@ -14,7 +14,7 @@ SYNQ is one integrated LAN application. `server` (same as `server nio`) starts e
 
 Receipts and timeouts (M1, `com.lanlink.tcp`) run inside the chat connection on 5000.
 
-Comparison modes keep the original designs: `server tcp` (classic thread per client) and `server tls` (full-TLS chat). Both run chat plus UDP only, with no login, files or multicast.
+Two comparison modes are also available: `server tcp` (classic thread per client) and `server tls` (full-TLS chat). Both run chat plus UDP only, with no login, files or multicast.
 
 ## Diagram
 
@@ -73,14 +73,14 @@ Comparison modes keep the original designs: `server tcp` (classic thread per cli
 
 ## Protocol
 
-Every frame type is listed in one place, `src/main/java/com/lanlink/protocol/Frames.java`. The rules are the original ones:
+Every frame type is listed in one place, `src/main/java/com/lanlink/protocol/Frames.java`. The rules:
 - TCP frames have a 4-byte big-endian length prefix and a UTF-8 body of at most 64 KiB.
 - Fields are TAB-separated.
 - User text (names, messages, file names) is Base64URL.
 - UDP and multicast send one frame per datagram.
 - File bytes follow their text header raw on the 5002 connection.
 
-| Connection | New or changed frames |
+| Connection | Main frames (full list in `Frames.java`) |
 | --- | --- |
 | Chat 5000 | `JOIN name token` (M5) · `USERS (id name online\|away)*` (M2) · `DELIVERED msgId count`, `READ msgId [readerId]`, `TCP_PING n` / `TCP_PONG n` (M1) · `ANNOUNCE_REQUEST text` (M2/M5) · `FILE_OFFER id senderId senderName fileName size sha256` (M3) |
 | Auth 5443 (TLS) | `REGISTER user pass` → `REGISTERED user` · `LOGIN user pass nonce timestamp` → `LOGIN_OK token expiresAt role user` · `AUTH_ERROR reason` |
@@ -98,4 +98,4 @@ The roster (`USERS`) is sent at most every 500 ms, so 200 joins in a burst produ
 
 ## Client history
 
-Unchanged. Each client keeps a synchronized `ChatHistory` of at most 500 delivered messages in memory, filtered by the exact participant set, ordered by server timestamp, and cleared on disconnect. The server stores no chat history.
+Each client keeps a synchronized `ChatHistory` of at most 500 delivered messages in memory, filtered by the exact participant set, ordered by server timestamp, and cleared on disconnect. The server stores no chat history.

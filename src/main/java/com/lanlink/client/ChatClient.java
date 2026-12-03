@@ -747,7 +747,7 @@ public final class ChatClient {
     }
 
     private String latestPreview(String id) {
-        List<ChatMessage> all = history.snapshot(); Collections.reverse(all);
+        List<ChatMessage> all = new ArrayList<>(history.snapshot()); Collections.reverse(all); // snapshot() is unmodifiable
         for (ChatMessage message : all) {
             if (id.equals("*")) { if (message.broadcast()) return clip(message.text()); }
             else if (!message.broadcast() && message.audienceIds().contains(selfId) && message.audienceIds().contains(id) && message.audienceIds().size() == 2) return clip((message.direction() == ChatMessage.Direction.SENT ? "You: " : "") + message.text());
