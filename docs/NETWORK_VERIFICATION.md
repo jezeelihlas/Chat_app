@@ -1,10 +1,10 @@
 # SYNQ network verification report
 
-**Scope:** automated tests and loopback checks on one Windows 11 laptop (JDK 21, Maven 3.9), run on 28 November 2026 on branch `upgrade/np-assignment`. Nothing here claims a test across two laptops; see "Not yet verified".
+**Scope:** automated tests and loopback checks on one Windows 11 laptop (JDK 21, Maven 3.9), automated and loopback checks run on 28 November 2026, manual GUI tests on 3 December 2026. Nothing here claims a test across two laptops; see "Not yet verified".
 
 ## Automated tests
 
-`mvn clean package` ran **47 tests: 47 passed, 0 failed, 0 errors, 0 skipped**. The 16 original tests still pass. Only the three NIO integration tests changed, so that they join with a session token (required by the NIO server now).
+`mvn clean package` ran **47 tests: 47 passed, 0 failed, 0 errors, 0 skipped**.
 
 | Area | Test class (tests) | What it proves |
 | --- | --- | --- |
@@ -25,7 +25,7 @@
 | M5 TLS | `ReplayGuardTest` (4) | Nonce once only, 120 s window both ways, replay after the window fails on its timestamp, malformed nonces |
 | M5 TLS | `AuthServerTest` (1) | Register and login over real TLS, token accepted, wrong password, duplicate user, replayed and stale LOGIN refused, admin role, untrusted client rejected |
 
-## Live loopback checks (same day)
+## Live loopback checks (28 November 2026)
 
 These were run on the built classes, not just the unit tests:
 
@@ -39,15 +39,30 @@ These were run on the built classes, not just the unit tests:
 | Same with `-Dsynq.demo.unsync=true` | `registry.totalBytes=31,457,280 expected=78,643,200 -> LOST UPDATES` |
 | Control: synchronized with the same 2 ms race window | `78,643,200 = 78,643,200 -> consistent` (slower, because the lock serializes the pauses) |
 | Swing client start-up next to the integrated server | No exceptions; multicast discovery listed the server on the Wi-Fi and loopback addresses |
-| Manual GUI run on 3 December 2026: server and five clients on 127.0.0.1, one Windows 11 laptop | Log in, Create account, ✓ → ✓✓, the announcement banner and the transfer window all worked |
 
 Timings depend on the Windows timer, where `Thread.sleep(10)` takes about 15 ms.
+
+## Manual GUI tests (3 December 2026)
+
+The server and five clients (alice, bob, carol, dave and admin) ran on 127.0.0.1 in real windows on one Windows 11 laptop.
+
+| Test | Result |
+| --- | --- |
+| Receipts: Alice sends to Bob, Bob opens the chat | Passed. •, then ✓ when the message reached Bob, then a blue ✓✓ when Bob opened the chat |
+| Away status: client started with `-Dsynq.demo.udploss=100` | Passed. Dave was shown as away about 10 s after joining; a message to him was still delivered |
+| UDP loss display: client started with `-Dsynq.demo.udploss=20` | Passed. Carol's header showed "UDP loss 16% (12/74 missed)" |
+| LAN announcement from the admin user | Passed. The banner appeared on all five clients |
+| Five files sent at once | Passed. Four rows "Sending", one "Waiting for a free server worker"; all five passed the SHA-256 check |
+| Traffic on 5443 and 5000 recorded during a login and a message | Passed. The password was not visible on 5443; chat frames were readable on 5000 |
+| Client idle for more than 10 s | Passed. The client sent `TCP_PING` and got `TCP_PONG`; the connection stayed open |
+
+One defect was found and fixed: the chat list did not refresh after the second message.
 
 ## Not yet verified
 
 - **Two laptops:** hotspot, firewall rules, LAN-IP certificate, multicast across devices.
-- **Wireshark capture** of 5443 against 5000.
-- **The read-timeout path** (server silently unreachable for 20 s) is covered by `FrameReaderTest` and the client code, but was not provoked live.
+- **Wireshark itself:** the 5443 and 5000 traffic was recorded with a relay that logged every byte, not with Wireshark.
+- **A silent server:** the client closing the connection after a second silent 10 s period is covered by `FrameReaderTest` and the client code, but was not provoked live.
 
 ## Rerun
 
